@@ -1,0 +1,111 @@
+package com.gpsmapcamera.app.stamp
+
+import android.content.Context
+import com.gpsmapcamera.app.BuildConfig
+import com.gpsmapcamera.app.location.CoordFormatOption
+import com.gpsmapcamera.app.location.MapTypeOption
+import com.gpsmapcamera.app.location.StampTemplate
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class PhotoResolutionOption(
+    val label: String,
+    val shortLabel: String,
+    val targetWidth: Int,
+    val targetHeight: Int
+) {
+    MAX("Maximum (Full Sensor)", "Max", 0, 0),
+    MP_12("High (12 MP • 4000×3000)", "12 MP", 4000, 3000),
+    MP_8("Standard (8 MP • 3264×2448)", "8 MP", 3264, 2448),
+    MP_4("Compact (4 MP • 2304×1728)", "4 MP", 2304, 1728)
+}
+
+enum class VideoResolutionOption(val label: String, val shortLabel: String) {
+    UHD_4K("4K UHD (2160p)", "4K"),
+    FHD_1080P("Full HD (1080p)", "1080p"),
+    HD_720P("HD (720p)", "720p"),
+    SD_480P("SD (480p)", "480p")
+}
+
+data class StampConfig(
+    val template: StampTemplate = StampTemplate.DARK_GLASS,
+    val mapType: MapTypeOption = MapTypeOption.SATELLITE,
+    val coordFormat: CoordFormatOption = CoordFormatOption.DMS,
+    val photoResolution: PhotoResolutionOption = PhotoResolutionOption.MAX,
+    val videoResolution: VideoResolutionOption = VideoResolutionOption.FHD_1080P,
+    val showMapThumbnail: Boolean = true,
+    val showAddress: Boolean = true,
+    val showCoordinates: Boolean = true,
+    val showPlusCode: Boolean = true,
+    val showTimestamp: Boolean = true,
+    val showAltitudeAndAccuracy: Boolean = true,
+    val showCompassAndSpeed: Boolean = true,
+    val customNote: String = "",
+    val runtimeGoogleApiKey: String = ""
+) {
+    val effectiveGoogleApiKey: String
+        get() = runtimeGoogleApiKey.trim().ifBlank { BuildConfig.MAPS_API_KEY.trim() }
+}
+
+class StampPrefsRepository(context: Context) {
+    private val prefs = context.getSharedPreferences("geolens_camera_prefs", Context.MODE_PRIVATE)
+    private val _config = MutableStateFlow(load())
+    val config: StateFlow<StampConfig> = _config.asStateFlow()
+
+    private fun load(): StampConfig {
+        val template = runCatching {
+            StampTemplate.valueOf(prefs.getString("template", StampTemplate.DARK_GLASS.name)!!)
+        }.getOrDefault(StampTemplate.DARK_GLASS)
+        val mapType = runCatching {
+            MapTypeOption.valueOf(prefs.getString("map_type", MapTypeOption.SATELLITE.name)!!)
+        }.getOrDefault(MapTypeOption.SATELLITE)
+        val coordFmt = runCatching {
+            CoordFormatOption.valueOf(prefs.getString("coord_fmt", CoordFormatOption.DMS.name)!!)
+        }.getOrDefault(CoordFormatOption.DMS)
+        val photoRes = runCatching {
+            PhotoResolutionOption.valueOf(prefs.getString("photo_res", PhotoResolutionOption.MAX.name)!!)
+        }.getOrDefault(PhotoResolutionOption.MAX)
+        val videoRes = runCatching {
+            VideoResolutionOption.valueOf(prefs.getString("video_res", VideoResolutionOption.FHD_1080P.name)!!)
+        }.getOrDefault(VideoResolutionOption.FHD_1080P)
+
+        return StampConfig(
+            template = template,
+            mapType = mapType,
+            coordFormat = coordFmt,
+            photoResolution = photoRes,
+            videoResolution = videoRes,
+            showMapThumbnail = prefs.getBoolean("show_map", true),
+            showAddress = prefs.getBoolean("show_address", true),
+            showCoordinates = prefs.getBoolean("show_coords", true),
+            showPlusCode = prefs.getBoolean("show_plus_code", true),
+            showTimestamp = prefs.getBoolean("show_timestamp", true),
+            showAltitudeAndAccuracy = prefs.getBoolean("show_alt_acc", true),
+            showCompassAndSpeed = prefs.getBoolean("show_compass_speed", true),
+            customNote = prefs.getString("custom_note", "").orEmpty(),
+            runtimeGoogleApiKey = prefs.getString("runtime_maps_key", "").orEmpty()
+        )
+    }
+
+    fun update(transform: (StampConfig) -> StampConfig) {
+        val next = transform(_config.value)
+        _config.value = next
+        prefs.edit()
+            .putString("template", next.template.name)
+            .putString("map_type", next.mapType.name)
+            .putString("coord_fmt", next.coordFormat.name)
+            .putString("photo_res", next.photoResolution.name)
+            .putString("video_res", next.videoResolution.name)
+            .putBoolean("show_map", next.showMapThumbnail)
+            .putBoolean("show_address", next.showAddress)
+            .putBoolean("show_coords", next.showCoordinates)
+            .putBoolean("show_plus_code", next.showPlusCode)
+            .putBoolean("show_timestamp", next.showTimestamp)
+            .putBoolean("show_alt_acc", next.showAltitudeAndAccuracy)
+            .putBoolean("show_compass_speed", next.showCompassAndSpeed)
+            .putString("custom_note", next.customNote)
+            .putString("runtime_maps_key", next.runtimeGoogleApiKey)
+            .apply()
+    }
+}

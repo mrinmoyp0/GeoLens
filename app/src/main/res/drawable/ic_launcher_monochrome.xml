@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Stencil outer optical bezel -->
+    <path
+        android:pathData="M54,23.5 A30.5,30.5 0 1,1 53.99,23.5 Z"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.2" />
+
+    <!-- Stylized alpine ridge inside ring -->
+    <path
+        android:pathData="M31,62 L43,49 L54,59 L66,48 L77,60"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.8" />
+
+    <!-- Stencil map pin with hollowed pupil -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M54,33 C47.4,33 42,38.4 42,45 C42,52.4 54,61.5 54,61.5 C54,61.5 66,52.4 66,45 C66,38.4 60.6,33 54,33 Z M54,40 A5,5 0 1,1 53.99,40 Z" />
+</vector>

@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle drop shadow grounding the camera housing -->
+    <path
+        android:fillColor="#44040914"
+        android:pathData="M54,24.5 A32,32 0 1,1 53.99,24.5 Z" />
+
+    <!-- Outer matte anodized camera lens barrel -->
+    <path android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="80"
+                android:startX="30"
+                android:startY="28"
+                android:type="linear">
+                <item android:color="#283548" android:offset="0.0" />
+                <item android:color="#111A2B" android:offset="0.55" />
+                <item android:color="#0A101C" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Precision outer metallic cyan-silver rim ring -->
+    <path
+        android:pathData="M54,23.5 A30.5,30.5 0 1,1 53.99,23.5 Z"
+        android:strokeWidth="1.6">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="78"
+                android:endY="78"
+                android:startX="30"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#BAE6FD" android:offset="0.0" />
+                <item android:color="#38BDF8" android:offset="0.5" />
+                <item android:color="#0284C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Minimal lens dial calibration ticks -->
+    <path
+        android:pathData="M54,25.2 L54,27.3 M54,80.7 L54,82.8 M25.2,54 L27.3,54 M80.7,54 L82.8,54"
+        android:strokeColor="#66BAE6FD"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.1" />
+
+    <!-- Inner lens bezel ring framing the vector art landscape -->
+    <path
+        android:pathData="M54,28.5 A25.5,25.5 0 1,1 53.99,28.5 Z"
+        android:strokeColor="#380F172A"
+        android:strokeWidth="1.2" />
+
+    <!-- Clipped Circular Vector Landscape Scene Inside the Lens -->
+    <group>
+        <clip-path android:pathData="M54,28.5 A25.5,25.5 0 1,1 53.99,28.5 Z" />
+
+        <!-- Sunset / Golden-Hour Sky inside lens -->
+        <path android:pathData="M28,28 L80,28 L80,80 L28,80 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="54"
+                    android:endY="64"
+                    android:startX="54"
+                    android:startY="28"
+                    android:type="linear">
+                    <item android:color="#0369A1" android:offset="0.0" />
+                    <item android:color="#38BDF8" android:offset="0.48" />
+                    <item android:color="#FED7AA" android:offset="0.88" />
+                    <item android:color="#FDBA74" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Glowing warm sun disc in sky -->
+        <path
+            android:fillColor="#FFFBEB"
+            android:pathData="M39.5,36 A4.5,4.5 0 1,1 39.49,36 Z" />
+        <path
+            android:fillColor="#33FEF3C7"
+            android:pathData="M39.5,33.5 A7,7 0 1,1 39.49,33.5 Z" />
+
+        <!-- Far distant mountain ridge -->
+        <path
+            android:fillColor="#1E3A5F"
+            android:pathData="M26,64 L39,47 L51,57 L64,45 L82,63 L82,81 L26,81 Z" />
+        <path
+            android:fillColor="#2D527C"
+            android:pathData="M39,47 L51,57 L43,62 L32,57 Z M64,45 L75,56 L66,62 L58,53 Z" />
+
+        <!-- Midground faceted geometric alpine peaks -->
+        <path
+            android:fillColor="#0F766E"
+            android:pathData="M26,68 L41,51 L55,64 L70,50 L82,64 L82,81 L26,81 Z" />
+        <!-- Sunlit left slopes for vector depth -->
+        <path
+            android:fillColor="#2DD4BF"
+            android:pathData="M41,51 L26,68 L37,71 L43,61 Z" />
+        <path
+            android:fillColor="#14B8A6"
+            android:pathData="M70,50 L55,64 L64,70 L71,59 Z" />
+
+        <!-- Foreground emerald valley floor -->
+        <path
+            android:fillColor="#064E3B"
+            android:pathData="M26,66 C38,61 48,68 58,64 C68,60 76,65 82,68 L82,81 L26,81 Z" />
+
+        <!-- Winding vector map trail / river cutting cleanly from foreground up to central peak -->
+        <path
+            android:fillColor="#FDE68A"
+            android:pathData="M45,81 C49,73 59,72 56,64 C54,59 51,58 54,55 C53,58 57,60 60,64 C64,70 57,74 56,81 Z" />
+
+        <!-- Diagonal optical glass coating highlight -->
+        <path
+            android:fillColor="#22FFFFFF"
+            android:pathData="M28,28 L55,28 L34,58 L28,48 Z" />
+    </group>
+
+    <!-- Thin crisp specular ring inside viewport edge -->
+    <path
+        android:pathData="M35.5,38 A22,22 0 0,1 60,31"
+        android:strokeColor="#66FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.5" />
+
+    <!-- Ground shadow under vector location beacon -->
+    <path
+        android:fillColor="#55040A12"
+        android:pathData="M54,61.8 A5.2,1.6 0 1,1 53.99,61.8 Z" />
+
+    <!-- Stylized Coral-Orange Geometric Location Beacon + Camera Iris -->
+    <path android:pathData="M54,34 C46.8,34 41,39.7 41,46.8 C41,54.8 54,63.2 54,63.2 C54,63.2 67,54.8 67,46.8 C67,39.7 61.2,34 54,34 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="63"
+                android:startX="54"
+                android:startY="34"
+                android:type="linear">
+                <item android:color="#FF7A59" android:offset="0.0" />
+                <item android:color="#F95738" android:offset="0.65" />
+                <item android:color="#DC2626" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp cream-white border around pin for clear separation against sky & peaks -->
+    <path
+        android:pathData="M54,34 C46.8,34 41,39.7 41,46.8 C41,54.8 54,63.2 54,63.2 C54,63.2 67,54.8 67,46.8 C67,39.7 61.2,34 54,34 Z"
+        android:strokeColor="#DDF8FAFC"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.15" />
+
+    <!-- Pin inner aperture pupil -->
+    <path
+        android:fillColor="#FFFBEB"
+        android:pathData="M54,41.6 A5.2,5.2 0 1,1 53.99,41.6 Z" />
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,44.2 A2.6,2.6 0 1,1 53.99,44.2 Z" />
+</vector>

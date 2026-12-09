@@ -1,0 +1,132 @@
+# GeoLens — GPS Map Camera for Android
+
+**GeoLens** is a native Android camera app (`com.geolens.camera`) powered by CameraX / Camera2, Google Fused Location Services, device GNSS satellites, and real-time OpenGL video compositing. Every photo and video you capture permanently embeds your exact GPS coordinates, live map thumbnail, street address, Plus Code, compass bearing, altitude, accuracy, and timestamp onto the bottom of the media—plus writes full EXIF/ISO-6709 GPS metadata directly into the saved file.
+
+---
+
+## Download APK
+
+> **Latest Release (`v1.2.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+>
+> **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
+> *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
+
+### How to Install the APK on Android
+1. On your Android phone, tap **[Download GeoLens.apk](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**.
+2. Open the downloaded `GeoLens.apk` file from your browser downloads or Files app.
+3. If Android asks for permission, tap **Settings -> Allow from this source** (for your browser/file manager), then tap **Install**.
+4. Open **GeoLens** and grant **Camera**, **Location (Precise)**, and **Microphone** permissions when prompted.
+
+---
+
+## Key Features
+
+- **Minimal Portrait & Landscape Camera UI**: Clean Apple Camera-inspired viewfinder where flash, settings, map layer toggle, mode switcher, and shutter stay outside the framing area, and icons rotate automatically (`fullSensor`) as you turn your phone.
+- **Multi-Lens Detection & Automatic Optical Zoom Switching**: Probes the device's Ultra-Wide, Primary, Telephoto (e.g., 3x/5x), and Front cameras via Camera2/CameraX (`CameraLensClassifier`). Smooth pinch gestures or dragging the logarithmic tick zoom ruler automatically switches optical lenses when crossing zoom boundaries (with standalone sensor priority and logical fallback).
+- **Live Map Thumbnail & Address Overlay**:
+  - **Map Layers:** Satellite *(default)*, Hybrid, Google Street, and Terrain.
+  - **Coordinate Formats:** Degrees Minutes Seconds `DMS` *(default)* and Decimal Degrees `DD`.
+  - **Telemetry Shown:** Title/locality, full street address, lat/lon coordinates, Google Plus Code, timestamp + timezone, altitude, GPS accuracy (`±m`), compass bearing (`N 18°`) + speed, and custom caption note.
+- **Photos (`JPEG`) & Live Videos (`MP4`)**:
+  - **Photo Mode:** Full-resolution capture (configurable: `Max`, `12 MP`, `8 MP`, `4 MP`) stamped via `PhotoStampProcessor` + full GPS EXIF written via `ExifMetadataWriter`, saved to `Pictures/GeoLens`.
+  - **Video Mode:** Real-time OpenGL `OverlayEffect` (`VideoOverlayEffectManager`) burns the live GPS Map card directly onto video frames while recording (configurable: `4K`, `1080p`, `720p`, `480p`), saved with ISO-6709 GPS metadata to `Movies/GeoLens`.
+- **In-App Stamped Gallery & Location Inspector**:
+  - Tap the live bottom stamp card or top GPS status pill to view coordinates in both Decimal & DMS, satellite lock counts (`GnssStatus`), copy coordinates, or open the spot directly in Google Maps (`LocationDetailsSheet`).
+  - Tap the bottom-left gallery thumbnail to browse captured photos/videos, inspect embedded EXIF GPS metadata, jump to Google Maps, share, or delete (`GalleryScreen`).
+- **3 Card Templates**: `Dark Glass`, `Light Card`, and `Compact Bar` with individual field toggles and live preview in Settings.
+
+---
+
+## How to Use GeoLens
+
+1. **Grant Permissions:** Allow **Camera**, **Precise Location**, and **Audio Recording** (needed for video sound).
+2. **Wait for GPS Lock:** The top GPS pill turns **green** (`±m`) once coordinates lock. Tap the pill anytime to open detailed telemetry or force a GPS refresh.
+3. **Zoom & Switch Lenses:**
+   - Tap any lens dot (`0.7x`, `1x`, `3x`, etc.), pinch directly on the viewfinder, or drag sideways (Portrait) / vertically (Landscape) along the zoom dial to expand the logarithmic zoom ruler.
+   - Zooming out `< 1x` switches to your Ultra-Wide lens; zooming past your telephoto stop (e.g., `3x`) switches to your dedicated Telephoto lens.
+4. **Switch Map Style Quickly:** Tap the top/side **Map Layer** button (`SAT` / `HYB` / `STR` / `TER`) directly from the camera screen without opening Settings.
+5. **Switch Photo / Video & Capture:** Tap **PHOTO** or **VIDEO**, then press the shutter button.
+   - Stamped photos save to **`Pictures/GeoLens/GEOLENS_IMG_*.jpg`**.
+   - Stamped videos save to **`Movies/GeoLens/GEOLENS_VID_*.mp4`**.
+6. **Customize Stamps & Resolution:** Tap the **Gear (Settings)** icon to choose:
+   - **Stamp Template** (`Dark Glass`, `Light Card`, `Compact Bar`)
+   - **Map Thumbnail Layer** (`Satellite` default, `Google Street`, `Hybrid`, `Terrain`)
+   - **Photo Resolution** (`Max`, `12 MP`, `8 MP`, `4 MP`) & **Video Resolution** (`4K`, `1080p`, `720p`, `480p`)
+   - **Coordinate Format** (`DMS` default or `Decimal`) & visible stamp fields
+   - **Custom Note** & optional **Google Maps API Key**
+
+---
+
+## How It Works Under the Hood
+
+```text
+  GPS Satellites + Fused Location + Compass Sensors (LocationEngine)
+                        │
+          ┌─────────────┴─────────────┐
+          ▼                           ▼
+   ReverseGeocoder             MapTileProvider
+   1. Google Geocoding API     1. Google Static Maps API (if key set)
+      (if API key configured)  2. Stitched Web Mercator tiles (Esri/Carto/Topo)
+   2. Android Geocoder (GMS)   3. Offline radar-grid fallback tile (no internet)
+   3. OpenStreetMap Nominatim
+          │                           │
+          └─────────────┬─────────────┘
+                        ▼
+               LocationSnapshot + Bitmap
+                        │
+        ┌───────────────┴───────────────┐
+        ▼                               ▼
+  Photo Mode (ImageCapture)     Video Mode (VideoCapture)
+  PhotoStampProcessor renders   VideoOverlayEffectManager draws
+  bottom card + ExifMetadata-   live OverlayEffect via OpenGL
+  Writer saves GPS EXIF JPEG    onto every frame + ISO-6709 MP4
+```
+
+### Online vs. Offline Behavior
+- **Works Completely Offline (Satellite GPS):** Raw latitude/longitude (`DMS` & Decimal), altitude, accuracy (`±m`), satellite counts, compass heading, timestamp, and Plus Code (`PlusCodeGenerator`) work outdoors with **no internet**. Offline captures gracefully render a radar-grid map card with coordinates (`GPS Fix Acquired`).
+- **Needs Internet:** Resolving human-readable **street addresses/city names** and downloading **new satellite/street map tiles** for a location requires an active network connection.
+
+### Key Source Modules (`app/src/main/java/com/gpsmapcamera/app/`)
+| Module | Purpose |
+|---|---|
+| `camera/CameraLensCatalog.kt` | Discovers Ultra-Wide / Primary / Telephoto / Front cameras, cropped FOV math, zoom ruler math, and switch plans |
+| `camera/NativeCameraController.kt` | CameraX lifecycle binding, resolution selection, synchronous zoom gestures, and orientation sync |
+| `camera/VideoOverlayEffectManager.kt` | OpenGL `OverlayEffect` pipeline drawing live GPS map stamps onto video streams |
+| `location/LocationEngine.kt` | Combines Google Play Services `FusedLocationProviderClient`, native `GPS_PROVIDER`, `GnssStatus`, and compass sensors |
+| `maps/ReverseGeocoder.kt` | Multi-tier reverse geocoding (Google API -> Android GMS Geocoder -> Nominatim) |
+| `maps/MapTileProvider.kt` | Google Static Maps / Web Mercator 3x3 tile stitching / offline radar card + memory LRU cache |
+| `stamp/PhotoStampProcessor.kt` | EXIF upright orientation transform, stamp burning, EXIF GPS writing, and `MediaStore` insert |
+| `stamp/StampCardRenderer.kt` | Shared Canvas renderer used identically in Settings preview, Photos, and Video OpenGL overlay |
+| `ui/screens/` & `ui/components/` | Jetpack Compose camera HUD, zoom ruler, Settings, Location Inspector sheet, and Gallery |
+
+---
+
+## Permissions Explained
+- **Camera (`CAMERA`)**: Required for preview, photo capture, and video capture via native Camera2/CameraX.
+- **Precise & Coarse Location (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`)**: Required to lock GPS coordinates, altitude, accuracy, and fetch local address/map imagery.
+- **Microphone (`RECORD_AUDIO`)**: Required only for audio track recording when capturing videos.
+- **Storage / Media Read**: Used to display your previously captured GeoLens photos and videos in the in-app gallery.
+- **Internet (`INTERNET`, `ACCESS_NETWORK_STATE`)**: Used to download map thumbnail tiles and resolve street addresses.
+
+---
+
+## Building from Source
+
+1. **Requirements:** Android Studio (or JDK 17–21 + Android SDK with platform 36 / build-tools).
+2. **Clone & configure SDK path:**
+   ```bash
+   git clone https://github.com/mrinmoyp0/GeoLens.git
+   cd GeoLens
+   ```
+   Create `local.properties` in the repo root:
+   ```properties
+   sdk.dir=YOUR_ANDROID_SDK_PATH
+   # Optional: Google Maps Static & Geocoding API key
+   # MAPS_API_KEY=YOUR_GOOGLE_MAPS_API_KEY
+   ```
+   *(Optional: If you leave `MAPS_API_KEY` unset, GeoLens automatically uses Android's built-in Google Geocoder + satellite/street tile fallback.)*
+3. **Run unit tests & build Debug APK:**
+   ```bash
+   ./gradlew :app:testDebugUnitTest :app:assembleDebug
+   ```
+4. **Release signing (optional):** Set `GEOLENS_STORE_FILE`, `GEOLENS_STORE_PASSWORD`, `GEOLENS_KEY_ALIAS`, and `GEOLENS_KEY_PASSWORD` in `local.properties` or environment variables, then run `./gradlew :app:assembleRelease`.
