@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.hardware.display.DisplayManager
 import android.location.Location
 import android.os.Build
@@ -14,12 +16,17 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Range
 import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
+import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -41,11 +48,14 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.common.util.concurrent.ListenableFuture
 import com.gpsmapcamera.app.location.LocationSnapshot
+import com.gpsmapcamera.app.stamp.AspectRatioOption
 import com.gpsmapcamera.app.stamp.CapturedMediaResult
 import com.gpsmapcamera.app.stamp.PhotoResolutionOption
 import com.gpsmapcamera.app.stamp.PhotoStampProcessor
 import com.gpsmapcamera.app.stamp.StampConfig
+import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.stamp.VideoResolutionOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,11 +66,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class CaptureMode {
     PHOTO,
@@ -93,6 +108,15 @@ data class CameraUiState(
     val displayRotationDegrees: Int = 0,
     val physicalRotationDegrees: Int = 0,
     val activeResolutionLabel: String = "",
+    val activeFpsLabel: String = "Auto",
+    val supportedVideoFps: List<Int> = listOf(24, 30, 60),
+    val isHdrActive: Boolean = false,
+    val hdrModeLabel: String = "Off",
+    val isExposureSupported: Boolean = false,
+    val exposureIndex: Int = 0,
+    val exposureMinIndex: Int = 0,
+    val exposureMaxIndex: Int = 0,
+    val exposureStepEv: Float = 0f,
     val cameraServiceLabel: String = "Native Camera2",
     val videoOverlayActive: Boolean = true,
     val errorMessage: String? = null
@@ -123,6 +147,9 @@ class NativeCameraController(private val context: Context) {
 
     private var photoResolutionSetting: PhotoResolutionOption = PhotoResolutionOption.MAX
     private var videoResolutionSetting: VideoResolutionOption = VideoResolutionOption.FHD_1080P
+    private var aspectRatioSetting: AspectRatioOption = AspectRatioOption.RATIO_3_4
+    private var videoFpsSetting: VideoFpsOption = VideoFpsOption.AUTO
+    private var hdrSetting: Boolean = false
 
     private var backLenses: List<CameraLensProfile> = emptyList()
     private var frontLens: CameraLensProfile? = null
@@ -130,6 +157,8 @@ class NativeCameraController(private val context: Context) {
     private var pendingHardwareZoom: Float = 1f
     @Volatile
     private var targetEffectiveZoom: Float = 1f
+    @Volatile
+    private var targetExposureFrac: Float = 0.5f
     private var lastLensSwitchTimeMs: Long = 0L
     private var deferredZoomJob: Job? = null
     private val unsupportedPhysicalTeleIds = mutableSetOf<String>()
@@ -214,15 +243,35 @@ class NativeCameraController(private val context: Context) {
 
     fun updateCaptureSettings(
         photoResolution: PhotoResolutionOption,
-        videoResolution: VideoResolutionOption
+        videoResolution: VideoResolutionOption,
+        aspectRatio: AspectRatioOption,
+        videoFps: VideoFpsOption,
+        hdrEnabled: Boolean
     ) {
-        val changed = photoResolution != photoResolutionSetting || videoResolution != videoResolutionSetting
+        val aspectFamilyChanged = isWideAspectOption(aspectRatio) != isWideAspectOption(aspectRatioSetting)
+        val resChanged = photoResolution != photoResolutionSetting || videoResolution != videoResolutionSetting
+        val fpsChanged = videoFps != videoFpsSetting && _state.value.captureMode == CaptureMode.VIDEO
+        val hdrChanged = hdrEnabled != hdrSetting
+
         photoResolutionSetting = photoResolution
         videoResolutionSetting = videoResolution
-        if (changed && !_state.value.isRecording && cameraProvider != null) {
+        aspectRatioSetting = aspectRatio
+        videoFpsSetting = videoFps
+        hdrSetting = hdrEnabled
+
+        _state.value = _state.value.copy(
+            isHdrActive = hdrEnabled,
+            hdrModeLabel = if (hdrEnabled) "HDR" else "Off"
+        )
+
+        val needsRebind = resChanged || aspectFamilyChanged || fpsChanged || hdrChanged
+        if (needsRebind && !_state.value.isRecording && !_state.value.isCapturingPhoto && cameraProvider != null) {
             rebind()
         }
     }
+
+    private fun isWideAspectOption(option: AspectRatioOption): Boolean =
+        option == AspectRatioOption.RATIO_9_16 || option == AspectRatioOption.FULL
 
     fun bind(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         lifecycleOwnerRef = lifecycleOwner
@@ -439,9 +488,44 @@ class NativeCameraController(private val context: Context) {
             point,
             FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
         )
-            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+            .setAutoCancelDuration(5, TimeUnit.SECONDS)
             .build()
         camera.cameraControl.startFocusAndMetering(action)
+        // Reset EV bias cleanly to neutral (0) when focusing a new target (Apple Camera UX)
+        if (_state.value.isExposureSupported && _state.value.exposureIndex != 0) {
+            setExposureIndex(0)
+        } else {
+            targetExposureFrac = 0.5f
+        }
+    }
+
+    fun setExposureIndex(index: Int) {
+        val camera = boundCamera ?: return
+        val exp = camera.cameraInfo.exposureState
+        if (!exp.isExposureCompensationSupported) return
+        val minIdx = exp.exposureCompensationRange.lower
+        val maxIdx = exp.exposureCompensationRange.upper
+        val clamped = index.coerceIn(minIdx, maxIdx)
+        targetExposureFrac = exposureIndexToFraction(clamped, minIdx, maxIdx)
+        _state.value = _state.value.copy(exposureIndex = clamped)
+        camera.cameraControl.setExposureCompensationIndex(clamped)
+    }
+
+    fun adjustExposureByFraction(deltaFraction: Float) {
+        val camera = boundCamera ?: return
+        val exp = camera.cameraInfo.exposureState
+        if (!exp.isExposureCompensationSupported) return
+        val minIdx = exp.exposureCompensationRange.lower
+        val maxIdx = exp.exposureCompensationRange.upper
+        if (minIdx >= maxIdx) return
+
+        val nextFrac = (targetExposureFrac + deltaFraction).coerceIn(0f, 1f)
+        targetExposureFrac = nextFrac
+        val mappedIdx = fractionToExposureIndex(nextFrac, minIdx, maxIdx)
+        if (mappedIdx != _state.value.exposureIndex) {
+            _state.value = _state.value.copy(exposureIndex = mappedIdx)
+            camera.cameraControl.setExposureCompensationIndex(mappedIdx)
+        }
     }
 
     fun clearError() {
@@ -452,6 +536,7 @@ class NativeCameraController(private val context: Context) {
         snapshot: LocationSnapshot,
         mapBitmap: Bitmap?,
         config: StampConfig,
+        targetAspectRatio: Float? = null,
         onComplete: (Result<CapturedMediaResult>) -> Unit
     ) {
         val capture = imageCaptureUseCase
@@ -462,35 +547,147 @@ class NativeCameraController(private val context: Context) {
 
         _state.value = _state.value.copy(isCapturingPhoto = true)
         val isFront = _state.value.lensFacing == CameraSelector.LENS_FACING_FRONT
+        val captureStampTime = System.currentTimeMillis()
+        val stampedSnapshot = snapshot.copy(timestampMillis = captureStampTime)
 
-        capture.takePicture(
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    scope.launch {
-                        val result = PhotoStampProcessor.processAndSave(
-                            context = context,
-                            imageProxy = image,
-                            snapshot = snapshot.copy(timestampMillis = System.currentTimeMillis()),
-                            mapBitmap = mapBitmap,
-                            config = config,
-                            mirrorHorizontally = isFront
+        if (!config.hdrEnabled) {
+            capture.takePicture(
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        scope.launch {
+                            val result = PhotoStampProcessor.processAndSave(
+                                context = context,
+                                imageProxy = image,
+                                snapshot = stampedSnapshot,
+                                mapBitmap = mapBitmap,
+                                config = config,
+                                mirrorHorizontally = isFront,
+                                targetAspectRatio = targetAspectRatio
+                            )
+                            _state.value = _state.value.copy(isCapturingPhoto = false)
+                            onComplete(result)
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        _state.value = _state.value.copy(
+                            isCapturingPhoto = false,
+                            errorMessage = exception.localizedMessage ?: "Capture failed"
                         )
-                        _state.value = _state.value.copy(isCapturingPhoto = false)
-                        onComplete(result)
+                        onComplete(Result.failure(exception))
+                    }
+                }
+            )
+            return
+        }
+
+        // Computational HDR Photo: capture exposure-bracketed frames (base, underexposed, overexposed)
+        // when supported, then align and fuse highlights + shadows before stamping & saving EXIF.
+        scope.launch {
+            val camera = boundCamera
+            val expState = camera?.cameraInfo?.exposureState
+            val originalEv = _state.value.exposureIndex
+            var baseImg: ImageProxy? = null
+            var darkImg: ImageProxy? = null
+            var brightImg: ImageProxy? = null
+            var restoreNeeded = false
+            try {
+                baseImg = takePictureAsync(capture)
+
+                if (camera != null && expState != null && expState.isExposureCompensationSupported) {
+                    val minIdx = expState.exposureCompensationRange.lower
+                    val maxIdx = expState.exposureCompensationRange.upper
+                    val stepEv = expState.exposureCompensationStep.toFloat().coerceAtLeast(0.1f)
+                    val deltaSteps = (1.6f / stepEv).roundToInt().coerceAtLeast(1)
+                    val darkIdx = (originalEv - deltaSteps).coerceIn(minIdx, maxIdx)
+                    val brightIdx = (originalEv + deltaSteps).coerceIn(minIdx, maxIdx)
+
+                    if (darkIdx < originalEv && brightIdx > originalEv) {
+                        restoreNeeded = true
+                        withTimeoutOrNull(450L) { camera.cameraControl.setExposureCompensationIndex(darkIdx).awaitFuture() }
+                        delay(85L)
+                        darkImg = runCatching { takePictureAsync(capture) }.getOrNull()
+
+                        withTimeoutOrNull(450L) { camera.cameraControl.setExposureCompensationIndex(brightIdx).awaitFuture() }
+                        delay(85L)
+                        brightImg = runCatching { takePictureAsync(capture) }.getOrNull()
                     }
                 }
 
-                override fun onError(exception: ImageCaptureException) {
-                    _state.value = _state.value.copy(
-                        isCapturingPhoto = false,
-                        errorMessage = exception.localizedMessage ?: "Capture failed"
-                    )
-                    onComplete(Result.failure(exception))
+                if (restoreNeeded && camera != null) {
+                    runCatching { camera.cameraControl.setExposureCompensationIndex(originalEv) }
+                    restoreNeeded = false
+                }
+
+                val result = PhotoStampProcessor.processAndSaveHdr(
+                    context = context,
+                    baseImage = baseImg,
+                    darkImage = darkImg,
+                    brightImage = brightImg,
+                    snapshot = stampedSnapshot,
+                    mapBitmap = mapBitmap,
+                    config = config,
+                    mirrorHorizontally = isFront,
+                    targetAspectRatio = targetAspectRatio
+                )
+                baseImg = null
+                darkImg = null
+                brightImg = null
+                _state.value = _state.value.copy(isCapturingPhoto = false)
+                onComplete(result)
+            } catch (t: Throwable) {
+                runCatching { baseImg?.close() }
+                runCatching { darkImg?.close() }
+                runCatching { brightImg?.close() }
+                _state.value = _state.value.copy(
+                    isCapturingPhoto = false,
+                    errorMessage = t.localizedMessage ?: "HDR capture failed"
+                )
+                onComplete(Result.failure(t))
+            } finally {
+                if (restoreNeeded && camera != null) {
+                    runCatching { camera.cameraControl.setExposureCompensationIndex(originalEv) }
                 }
             }
-        )
+        }
     }
+
+    private suspend fun takePictureAsync(capture: ImageCapture): ImageProxy =
+        suspendCancellableCoroutine { cont ->
+            capture.takePicture(
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        if (cont.isActive) {
+                            cont.resume(image)
+                        } else {
+                            image.close()
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(exception)
+                        }
+                    }
+                }
+            )
+        }
+
+    private suspend fun <T> ListenableFuture<T>.awaitFuture(): T =
+        suspendCancellableCoroutine { cont ->
+            addListener(
+                {
+                    try {
+                        if (cont.isActive) cont.resume(get())
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                },
+                ContextCompat.getMainExecutor(context)
+            )
+        }
 
     @SuppressLint("MissingPermission")
     fun toggleVideoRecording(
@@ -592,7 +789,8 @@ class NativeCameraController(private val context: Context) {
         currentDisplayRotation = displayRot
 
         val mode = _state.value.captureMode
-        val aspectStrategy = if (mode == CaptureMode.PHOTO) {
+        val previewCamInfo = runCatching { provider.getCameraInfo(selector) }.getOrNull()
+        val aspectStrategy = if (mode == CaptureMode.PHOTO && !isWideAspectOption(aspectRatioSetting)) {
             AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         } else {
             AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
@@ -601,17 +799,21 @@ class NativeCameraController(private val context: Context) {
             .setAspectRatioStrategy(aspectStrategy)
             .build()
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setResolutionSelector(previewResolutionSelector)
             .setTargetRotation(displayRot)
-            .build()
+        applyHdrSceneHintIfSupported(previewBuilder, previewCamInfo, hdrSetting)
+        val preview = previewBuilder.build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
         previewUseCase = preview
 
         provider.unbindAll()
 
+        var boundResultFps: Range<Int>? = null
         val bound: Camera = try {
-            bindUseCasesForMode(provider, owner, selector, preview, mode)
+            val res = bindUseCasesForMode(provider, owner, selector, preview, mode, previewCamInfo)
+            boundResultFps = res.second
+            res.first
         } catch (primaryBindErr: Throwable) {
             if (!isFront && targetProfile?.physicalCameraId != null) {
                 // If this HAL/UseCase combination rejects direct physicalCameraId streaming,
@@ -640,19 +842,20 @@ class NativeCameraController(private val context: Context) {
                     activeLens = currentBackLens
                 )
                 provider.unbindAll()
+                val logicalSel = Camera2Interop.getCameraSelectorFromCameraId(fallbackTele.cameraId)
+                val logicalInfo = runCatching { provider.getCameraInfo(logicalSel) }.getOrNull()
                 try {
-                    bindUseCasesForMode(
-                        provider,
-                        owner,
-                        Camera2Interop.getCameraSelectorFromCameraId(fallbackTele.cameraId),
-                        preview,
-                        mode
-                    )
+                    val res = bindUseCasesForMode(provider, owner, logicalSel, preview, mode, logicalInfo)
+                    boundResultFps = res.second
+                    res.first
                 } catch (_: Throwable) {
                     currentBackLens = backLenses.firstOrNull { it.role == LensRole.PRIMARY }
                     pendingHardwareZoom = 1.0f
                     provider.unbindAll()
-                    bindUseCasesForMode(provider, owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, mode)
+                    val backInfo = runCatching { provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA) }.getOrNull()
+                    val res = bindUseCasesForMode(provider, owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, mode, backInfo)
+                    boundResultFps = res.second
+                    res.first
                 }
             } else {
                 val fallbackLens = if (isFront) {
@@ -663,7 +866,10 @@ class NativeCameraController(private val context: Context) {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
                 provider.unbindAll()
-                bindUseCasesForMode(provider, owner, fallbackLens, preview, mode)
+                val fbInfo = runCatching { provider.getCameraInfo(fallbackLens) }.getOrNull()
+                val res = bindUseCasesForMode(provider, owner, fallbackLens, preview, mode, fbInfo)
+                boundResultFps = res.second
+                res.first
             }
         }
 
@@ -675,6 +881,36 @@ class NativeCameraController(private val context: Context) {
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
             else -> "NATIVE"
+        }
+
+        val expState = bound.cameraInfo.exposureState
+        val expRange = expState.exposureCompensationRange
+        val expSupported = expState.isExposureCompensationSupported && expRange.lower < expRange.upper
+        val curExpIdx = if (expSupported) expState.exposureCompensationIndex.coerceIn(expRange.lower, expRange.upper) else 0
+        targetExposureFrac = if (expSupported) {
+            exposureIndexToFraction(curExpIdx, expRange.lower, expRange.upper)
+        } else {
+            0.5f
+        }
+
+        val supportedFpsRanges = bound.cameraInfo.supportedFrameRateRanges
+        val supportedFpsList = supportedFpsRanges.map { it.upper }.filter { it in 15..240 }.distinct().sorted()
+        val sceneModes = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)
+        val hasSceneHdr = sceneModes?.contains(CameraMetadata.CONTROL_SCENE_MODE_HDR) == true
+        val activeDynRange = videoCaptureUseCase?.dynamicRange
+        val hdrDesc = when {
+            !hdrSetting -> "Off"
+            mode == CaptureMode.VIDEO && activeDynRange != null && isHdrBitDepth(activeDynRange) -> "10-bit HLG"
+            hasSceneHdr && mode == CaptureMode.VIDEO -> "Scene HDR"
+            mode == CaptureMode.VIDEO -> "HDR"
+            hasSceneHdr -> "Multi-Frame + HAL HDR"
+            else -> "Multi-Frame HDR"
+        }
+
+        val fpsLabel = if (mode == CaptureMode.VIDEO) {
+            boundResultFps?.let { "${it.upper} fps" } ?: videoFpsSetting.shortLabel
+        } else {
+            videoFpsSetting.shortLabel
         }
 
         bound.cameraInfo.zoomState.observe(owner) { zoom ->
@@ -719,6 +955,15 @@ class NativeCameraController(private val context: Context) {
         _state.value = _state.value.copy(
             hasFlashUnit = bound.cameraInfo.hasFlashUnit(),
             activeResolutionLabel = resLabel,
+            activeFpsLabel = fpsLabel,
+            supportedVideoFps = if (supportedFpsList.isNotEmpty()) supportedFpsList else listOf(24, 30, 60),
+            isHdrActive = hdrSetting,
+            hdrModeLabel = hdrDesc,
+            isExposureSupported = expSupported,
+            exposureIndex = curExpIdx,
+            exposureMinIndex = expRange.lower,
+            exposureMaxIndex = expRange.upper,
+            exposureStepEv = expState.exposureCompensationStep.toFloat(),
             cameraServiceLabel = "Camera2 ($hwLevel)",
             activeLens = active,
             activeLensLabel = active?.detailLabel ?: if (isFront) "Front" else "Primary"
@@ -726,13 +971,33 @@ class NativeCameraController(private val context: Context) {
         applyFlashToBoundCamera()
     }
 
+    private fun isHdrBitDepth(dynamicRange: DynamicRange): Boolean =
+        dynamicRange.bitDepth == DynamicRange.BIT_DEPTH_10_BIT
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun <T> applyHdrSceneHintIfSupported(
+        builder: androidx.camera.core.ExtendableBuilder<T>,
+        cameraInfo: CameraInfo?,
+        enableHdr: Boolean
+    ) {
+        if (!enableHdr || cameraInfo == null) return
+        val chars = runCatching { Camera2Interop.getCameraCharacteristics(cameraInfo) }.getOrNull() ?: return
+        val sceneModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: return
+        if (CameraMetadata.CONTROL_SCENE_MODE_HDR in sceneModes) {
+            Camera2Interop.Extender(builder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_HDR)
+        }
+    }
+
     private fun bindUseCasesForMode(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
         selector: CameraSelector,
         preview: Preview,
-        mode: CaptureMode
-    ): Camera {
+        mode: CaptureMode,
+        cameraInfo: CameraInfo?
+    ): Pair<Camera, Range<Int>?> {
         val previewView = previewViewRef
         return if (mode == CaptureMode.PHOTO) {
             videoCaptureUseCase = null
@@ -744,23 +1009,29 @@ class NativeCameraController(private val context: Context) {
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                 )
             }
+            val photoAspectStrategy = if (isWideAspectOption(aspectRatioSetting)) {
+                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+            } else {
+                AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            }
             val photoResSelector = ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .setAspectRatioStrategy(photoAspectStrategy)
                 .setResolutionStrategy(strategy)
                 .build()
 
-            val imgCap = ImageCapture.Builder()
+            val imgBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setResolutionSelector(photoResSelector)
                 .setTargetRotation(currentPhysicalRotation)
-                .build()
+            applyHdrSceneHintIfSupported(imgBuilder, cameraInfo, hdrSetting)
+            val imgCap = imgBuilder.build()
             imageCaptureUseCase = imgCap
 
             val groupBuilder = UseCaseGroup.Builder()
                 .addUseCase(preview)
                 .addUseCase(imgCap)
             previewView?.viewPort?.let { groupBuilder.setViewPort(it) }
-            provider.bindToLifecycle(owner, selector, groupBuilder.build())
+            provider.bindToLifecycle(owner, selector, groupBuilder.build()) to null
         } else {
             imageCaptureUseCase = null
             val preferredQuality = when (videoResolutionSetting) {
@@ -776,30 +1047,84 @@ class NativeCameraController(private val context: Context) {
             val recorder = Recorder.Builder()
                 .setQualitySelector(qualitySelector)
                 .build()
-            val vidCap = VideoCapture.Builder(recorder)
-                .setTargetRotation(currentPhysicalRotation)
-                .build()
-            videoCaptureUseCase = vidCap
 
-            if (!videoOverlayBlockedByDevice) {
-                try {
+            val supportedFpsRanges = cameraInfo?.supportedFrameRateRanges.orEmpty()
+            val desiredFpsRange = resolveBestFpsRange(videoFpsSetting.targetFps, supportedFpsRanges)
+
+            val hlgSupported = hdrSetting && cameraInfo != null && runCatching {
+                val vCaps = Recorder.getVideoCapabilities(cameraInfo)
+                DynamicRange.HLG_10_BIT in vCaps.supportedDynamicRanges &&
+                    vCaps.isQualitySupported(preferredQuality, DynamicRange.HLG_10_BIT)
+            }.getOrDefault(false)
+
+            fun buildVideoCapture(
+                fpsRange: Range<Int>?,
+                dynamicRange: DynamicRange
+            ): VideoCapture<Recorder> {
+                val vb = VideoCapture.Builder(recorder)
+                    .setTargetRotation(currentPhysicalRotation)
+                    .setDynamicRange(dynamicRange)
+                if (fpsRange != null) {
+                    vb.setTargetFrameRate(fpsRange)
+                }
+                if (hdrSetting && !isHdrBitDepth(dynamicRange)) {
+                    applyHdrSceneHintIfSupported(vb, cameraInfo, true)
+                }
+                return vb.build()
+            }
+
+            fun bindVideo(vidCap: VideoCapture<Recorder>, includeOverlay: Boolean): Camera {
+                return if (includeOverlay && !videoOverlayBlockedByDevice) {
                     val effect = overlayManager.getOrCreateEffect()
                     val groupBuilder = UseCaseGroup.Builder()
                         .addUseCase(preview)
                         .addUseCase(vidCap)
                         .addEffect(effect)
                     previewView?.viewPort?.let { groupBuilder.setViewPort(it) }
-                    _state.value = _state.value.copy(videoOverlayActive = true)
                     provider.bindToLifecycle(owner, selector, groupBuilder.build())
-                } catch (_: Throwable) {
-                    videoOverlayBlockedByDevice = true
-                    _state.value = _state.value.copy(videoOverlayActive = false)
-                    provider.unbindAll()
+                } else {
                     provider.bindToLifecycle(owner, selector, preview, vidCap)
                 }
-            } else {
-                provider.bindToLifecycle(owner, selector, preview, vidCap)
             }
+
+            val attemptCombinations = buildList {
+                if (hlgSupported) {
+                    add(Triple(desiredFpsRange, DynamicRange.HLG_10_BIT, !videoOverlayBlockedByDevice))
+                    if (desiredFpsRange != null) {
+                        add(Triple(null, DynamicRange.HLG_10_BIT, !videoOverlayBlockedByDevice))
+                    }
+                }
+                add(Triple(desiredFpsRange, DynamicRange.SDR, !videoOverlayBlockedByDevice))
+                if (desiredFpsRange != null) {
+                    add(Triple(null, DynamicRange.SDR, !videoOverlayBlockedByDevice))
+                }
+                add(Triple(desiredFpsRange, DynamicRange.SDR, false))
+                if (desiredFpsRange != null) {
+                    add(Triple(null, DynamicRange.SDR, false))
+                }
+            }
+
+            var boundCameraOut: Camera? = null
+            var activeRangeOut: Range<Int>? = desiredFpsRange
+            var lastError: Throwable? = null
+            for ((fpsOpt, dynRange, withOverlay) in attemptCombinations) {
+                val vidCap = buildVideoCapture(fpsOpt, dynRange)
+                try {
+                    provider.unbindAll()
+                    val cam = bindVideo(vidCap, withOverlay)
+                    videoCaptureUseCase = vidCap
+                    activeRangeOut = fpsOpt
+                    if (!withOverlay && !videoOverlayBlockedByDevice && dynRange == DynamicRange.SDR && fpsOpt == null) {
+                        videoOverlayBlockedByDevice = true
+                    }
+                    _state.value = _state.value.copy(videoOverlayActive = withOverlay)
+                    boundCameraOut = cam
+                    break
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            (boundCameraOut ?: throw (lastError ?: IllegalStateException("Video bind failed"))) to activeRangeOut
         }
     }
 
@@ -880,6 +1205,35 @@ class NativeCameraController(private val context: Context) {
             Surface.ROTATION_180 -> 180
             Surface.ROTATION_270 -> 270
             else -> 0
+        }
+
+        internal fun fractionToExposureIndex(fraction: Float, minIdx: Int, maxIdx: Int): Int {
+            val f = fraction.coerceIn(0f, 1f)
+            return if (f >= 0.5f) {
+                ((f - 0.5f) * 2f * maxIdx).roundToInt().coerceIn(0, maxIdx)
+            } else {
+                ((0.5f - f) * 2f * minIdx).roundToInt().coerceIn(minIdx, 0)
+            }
+        }
+
+        internal fun exposureIndexToFraction(index: Int, minIdx: Int, maxIdx: Int): Float {
+            if (minIdx >= maxIdx) return 0.5f
+            return when {
+                index == 0 -> 0.5f
+                index > 0 && maxIdx > 0 -> (0.5f + 0.5f * (index.toFloat() / maxIdx.toFloat())).coerceIn(0.5f, 1f)
+                index < 0 && minIdx < 0 -> (0.5f - 0.5f * (index.toFloat() / minIdx.toFloat())).coerceIn(0f, 0.5f)
+                else -> 0.5f
+            }
+        }
+
+        internal fun resolveBestFpsRange(desiredFps: Int, supportedRanges: Set<Range<Int>>): Range<Int>? {
+            if (desiredFps <= 0 || supportedRanges.isEmpty()) return null
+            // Prefer exact locked frame rate [fps, fps] first
+            supportedRanges.firstOrNull { it.lower == desiredFps && it.upper == desiredFps }?.let { return it }
+            // Otherwise match upper bound with narrowest variable window (highest minimum fps)
+            return supportedRanges
+                .filter { it.upper == desiredFps }
+                .maxByOrNull { it.lower }
         }
     }
 }

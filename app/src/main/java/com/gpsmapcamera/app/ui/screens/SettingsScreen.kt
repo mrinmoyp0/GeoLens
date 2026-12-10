@@ -50,9 +50,11 @@ import com.gpsmapcamera.app.location.CoordFormatOption
 import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.location.MapTypeOption
 import com.gpsmapcamera.app.location.StampTemplate
+import com.gpsmapcamera.app.stamp.AspectRatioOption
 import com.gpsmapcamera.app.stamp.PhotoResolutionOption
 import com.gpsmapcamera.app.stamp.StampCardRenderer
 import com.gpsmapcamera.app.stamp.StampConfig
+import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.stamp.VideoResolutionOption
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -205,6 +207,26 @@ fun SettingsScreen(
                 }
             }
 
+            SectionCard("Camera Aspect Ratio (Photo Viewfinder)") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AspectRatioOption.entries.forEach { ar ->
+                            ChoicePill(
+                                label = ar.shortLabel,
+                                selected = config.aspectRatio == ar,
+                                onClick = { onUpdateConfig { it.copy(aspectRatio = ar) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Selected: ${config.aspectRatio.label} (Viewfinder & captured photos match this ratio)",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+
             SectionCard("Video Resolution") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -223,6 +245,41 @@ fun SettingsScreen(
                         fontSize = 11.5.sp
                     )
                 }
+            }
+
+            SectionCard("Video Frame Rate (FPS)") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VideoFpsOption.entries.forEach { fps ->
+                            ChoicePill(
+                                label = if (fps == VideoFpsOption.AUTO) "Auto" else "${fps.targetFps} fps",
+                                selected = config.videoFps == fps,
+                                onClick = { onUpdateConfig { it.copy(videoFps = fps) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Selected: ${config.videoFps.label} (uses device/lens max supported rate if unavailable)",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+
+            SectionCard("HDR Mode") {
+                ToggleRow("Enable Computational & HAL HDR", config.hdrEnabled) { enabled ->
+                    onUpdateConfig { it.copy(hdrEnabled = enabled) }
+                }
+                Text(
+                    text = if (config.hdrEnabled) {
+                        "ON: Uses multi-exposure highlight/shadow fusion for photos + HAL Scene/10-bit HDR when supported."
+                    } else {
+                        "OFF: Standard single-frame fast shutter capture."
+                    },
+                    color = Color(0xFF94A3B8),
+                    fontSize = 11.5.sp
+                )
             }
 
             SectionCard("Coordinate Format") {

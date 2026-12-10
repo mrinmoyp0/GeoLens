@@ -17,8 +17,10 @@ import com.gpsmapcamera.app.location.LocationEngine
 import com.gpsmapcamera.app.location.MapTypeOption
 import com.gpsmapcamera.app.maps.MapTileProvider
 import com.gpsmapcamera.app.maps.ReverseGeocoder
+import com.gpsmapcamera.app.stamp.AspectRatioOption
 import com.gpsmapcamera.app.stamp.CapturedMediaResult
 import com.gpsmapcamera.app.stamp.StampPrefsRepository
+import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.ui.screens.CameraScreen
 import com.gpsmapcamera.app.ui.screens.GalleryScreen
 import com.gpsmapcamera.app.ui.screens.SettingsScreen
@@ -63,8 +65,11 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(config) {
                     locationEngine.updateStampConfig(config)
                     cameraController.updateCaptureSettings(
-                        config.photoResolution,
-                        config.videoResolution
+                        photoResolution = config.photoResolution,
+                        videoResolution = config.videoResolution,
+                        aspectRatio = config.aspectRatio,
+                        videoFps = config.videoFps,
+                        hdrEnabled = config.hdrEnabled
                     )
                 }
 
@@ -98,6 +103,19 @@ class MainActivity : ComponentActivity() {
                                 val all = MapTypeOption.entries
                                 val next = all[(all.indexOf(config.mapType) + 1) % all.size]
                                 prefsRepo.update { it.copy(mapType = next) }
+                            },
+                            onCycleAspectRatio = {
+                                val all = AspectRatioOption.entries
+                                val next = all[(all.indexOf(config.aspectRatio) + 1) % all.size]
+                                prefsRepo.update { it.copy(aspectRatio = next) }
+                            },
+                            onCycleVideoFps = {
+                                val all = VideoFpsOption.entries
+                                val next = all[(all.indexOf(config.videoFps) + 1) % all.size]
+                                prefsRepo.update { it.copy(videoFps = next) }
+                            },
+                            onToggleHdr = {
+                                prefsRepo.update { it.copy(hdrEnabled = !it.hdrEnabled) }
                             },
                             onOpenGallery = {
                                 galleryInitialUri = null

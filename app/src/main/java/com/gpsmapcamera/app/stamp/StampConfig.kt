@@ -28,12 +28,29 @@ enum class VideoResolutionOption(val label: String, val shortLabel: String) {
     SD_480P("SD (480p)", "480p")
 }
 
+enum class AspectRatioOption(val label: String, val shortLabel: String) {
+    RATIO_3_4("3:4 Standard", "3:4"),
+    RATIO_9_16("9:16 Wide", "9:16"),
+    RATIO_1_1("1:1 Square", "1:1"),
+    FULL("Full Screen", "Full")
+}
+
+enum class VideoFpsOption(val label: String, val shortLabel: String, val targetFps: Int) {
+    AUTO("Auto", "Auto", 0),
+    FPS_24("24 fps (Cinema)", "24", 24),
+    FPS_30("30 fps (Standard)", "30", 30),
+    FPS_60("60 fps (Smooth)", "60", 60)
+}
+
 data class StampConfig(
     val template: StampTemplate = StampTemplate.DARK_GLASS,
     val mapType: MapTypeOption = MapTypeOption.SATELLITE,
     val coordFormat: CoordFormatOption = CoordFormatOption.DMS,
     val photoResolution: PhotoResolutionOption = PhotoResolutionOption.MAX,
     val videoResolution: VideoResolutionOption = VideoResolutionOption.FHD_1080P,
+    val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_3_4,
+    val videoFps: VideoFpsOption = VideoFpsOption.AUTO,
+    val hdrEnabled: Boolean = false,
     val showMapThumbnail: Boolean = true,
     val showAddress: Boolean = true,
     val showCoordinates: Boolean = true,
@@ -69,6 +86,12 @@ class StampPrefsRepository(context: Context) {
         val videoRes = runCatching {
             VideoResolutionOption.valueOf(prefs.getString("video_res", VideoResolutionOption.FHD_1080P.name)!!)
         }.getOrDefault(VideoResolutionOption.FHD_1080P)
+        val aspectRatio = runCatching {
+            AspectRatioOption.valueOf(prefs.getString("aspect_ratio", AspectRatioOption.RATIO_3_4.name)!!)
+        }.getOrDefault(AspectRatioOption.RATIO_3_4)
+        val videoFps = runCatching {
+            VideoFpsOption.valueOf(prefs.getString("video_fps", VideoFpsOption.AUTO.name)!!)
+        }.getOrDefault(VideoFpsOption.AUTO)
 
         return StampConfig(
             template = template,
@@ -76,6 +99,9 @@ class StampPrefsRepository(context: Context) {
             coordFormat = coordFmt,
             photoResolution = photoRes,
             videoResolution = videoRes,
+            aspectRatio = aspectRatio,
+            videoFps = videoFps,
+            hdrEnabled = prefs.getBoolean("hdr_enabled", false),
             showMapThumbnail = prefs.getBoolean("show_map", true),
             showAddress = prefs.getBoolean("show_address", true),
             showCoordinates = prefs.getBoolean("show_coords", true),
@@ -97,6 +123,9 @@ class StampPrefsRepository(context: Context) {
             .putString("coord_fmt", next.coordFormat.name)
             .putString("photo_res", next.photoResolution.name)
             .putString("video_res", next.videoResolution.name)
+            .putString("aspect_ratio", next.aspectRatio.name)
+            .putString("video_fps", next.videoFps.name)
+            .putBoolean("hdr_enabled", next.hdrEnabled)
             .putBoolean("show_map", next.showMapThumbnail)
             .putBoolean("show_address", next.showAddress)
             .putBoolean("show_coords", next.showCoordinates)

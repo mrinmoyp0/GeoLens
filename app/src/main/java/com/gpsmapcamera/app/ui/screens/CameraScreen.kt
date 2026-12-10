@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -107,8 +110,10 @@ import com.gpsmapcamera.app.camera.NativeCameraController
 import com.gpsmapcamera.app.camera.ZoomScaleMath
 import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.location.MapTypeOption
+import com.gpsmapcamera.app.stamp.AspectRatioOption
 import com.gpsmapcamera.app.stamp.CapturedMediaResult
 import com.gpsmapcamera.app.stamp.StampConfig
+import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.ui.components.BottomGpsStampCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -130,6 +135,9 @@ fun CameraScreen(
     onPermissionsGranted: () -> Unit,
     onRefreshLocation: () -> Unit,
     onCycleMapType: () -> Unit,
+    onCycleAspectRatio: () -> Unit,
+    onCycleVideoFps: () -> Unit,
+    onToggleHdr: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit,
     onMediaCaptured: (Result<CapturedMediaResult>) -> Unit
@@ -165,6 +173,9 @@ fun CameraScreen(
     }
     var showLocationSheet by remember { mutableStateOf(false) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
+    var focusInteractionNonce by remember { mutableLongStateOf(0L) }
+    var viewfinderSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var measuredPhotoTargetAspect by remember { mutableStateOf<Float?>(null) }
 
     // Precision zoom slider state: shows cleanly while pinching or dragging zoom dial, auto-hides after 1.7s
     var isZoomSliderVisible by remember { mutableStateOf(false) }
@@ -212,11 +223,15 @@ fun CameraScreen(
         cameraController.syncDisplayRotation()
     }
 
-    LaunchedEffect(focusTapOffset) {
-        if (focusTapOffset != null) {
-            delay(1200L)
+    LaunchedEffect(focusInteractionNonce) {
+        if (focusInteractionNonce > 0L && focusTapOffset != null) {
+            delay(3600L)
             focusTapOffset = null
         }
+    }
+
+    LaunchedEffect(config.aspectRatio, cameraState.captureMode, isLandscape) {
+        focusTapOffset = null
     }
 
     LaunchedEffect(zoomInteractionNonce) {
@@ -260,17 +275,25 @@ fun CameraScreen(
         }
     }
 
-    val targetAspectRatio = remember(isLandscape, cameraState.captureMode) {
-        when {
-            isLandscape && cameraState.captureMode == CaptureMode.PHOTO -> 4f / 3f
-            !isLandscape && cameraState.captureMode == CaptureMode.PHOTO -> 3f / 4f
-            isLandscape && cameraState.captureMode == CaptureMode.VIDEO -> 16f / 9f
-            else -> 9f / 16f
-        }
-    }
-
     val notifyZoomTouch: () -> Unit = {
         zoomInteractionNonce += 1L
+    }
+
+    val notifyFocusTouch: () -> Unit = {
+        focusInteractionNonce += 1L
+    }
+
+    val fixedTargetAspect = remember(isLandscape, cameraState.captureMode, config.aspectRatio) {
+        if (cameraState.captureMode == CaptureMode.VIDEO) {
+            if (isLandscape) 16f / 9f else 9f / 16f
+        } else {
+            when (config.aspectRatio) {
+                AspectRatioOption.RATIO_3_4 -> if (isLandscape) 4f / 3f else 3f / 4f
+                AspectRatioOption.RATIO_9_16 -> if (isLandscape) 16f / 9f else 9f / 16f
+                AspectRatioOption.RATIO_1_1 -> 1f
+                AspectRatioOption.FULL -> null
+            }
+        }
     }
 
     val viewfinderBox: @Composable (Modifier) -> Unit = { containerMod ->
@@ -278,20 +301,26 @@ fun CameraScreen(
             modifier = containerMod,
             contentAlignment = Alignment.Center
         ) {
-            val availAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else targetAspectRatio
-            val frameModifier = if (availAspect > targetAspectRatio) {
+            val availAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 0.75f
+            val resolvedAspect = fixedTargetAspect ?: availAspect
+            measuredPhotoTargetAspect = resolvedAspect
+
+            val frameModifier = if (fixedTargetAspect == null) {
+                Modifier.fillMaxSize()
+            } else if (availAspect > resolvedAspect) {
                 Modifier
                     .fillMaxHeight()
-                    .aspectRatio(targetAspectRatio)
+                    .aspectRatio(resolvedAspect)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(targetAspectRatio)
+                    .aspectRatio(resolvedAspect)
             }
 
             Box(
                 modifier = frameModifier
                     .clip(RoundedCornerShape(if (isLandscape) 8.dp else 10.dp))
+                    .onSizeChanged { viewfinderSizePx = it }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, _, zoom, _ ->
                             if (abs(zoom - 1f) > 0.005f) {
@@ -303,6 +332,7 @@ fun CameraScreen(
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             focusTapOffset = offset
+                            notifyFocusTouch()
                             cameraController.focusAtPoint(offset.x, offset.y)
                         }
                     }
@@ -312,15 +342,20 @@ fun CameraScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Apple-style Focus Reticle
+                // Apple-style Tap-to-Focus Reticle + Interactive Vertical Exposure Control Slider
                 focusTapOffset?.let { pos ->
-                    val density = LocalDensity.current
-                    val halfPx = with(density) { 28.dp.toPx() }
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset((pos.x - halfPx).roundToInt(), (pos.y - halfPx).roundToInt()) }
-                            .size(56.dp)
-                            .border(1.75.dp, AppleAmber, RoundedCornerShape(8.dp))
+                    FocusAndExposureOverlay(
+                        tapOffset = pos,
+                        viewportSize = viewfinderSizePx,
+                        cameraState = cameraState,
+                        onAdjustExposureFraction = { deltaFrac ->
+                            notifyFocusTouch()
+                            cameraController.adjustExposureByFraction(deltaFrac)
+                        },
+                        onResetExposure = {
+                            notifyFocusTouch()
+                            cameraController.setExposureIndex(0)
+                        }
                     )
                 }
 
@@ -431,13 +466,13 @@ fun CameraScreen(
                 .displayCutoutPadding()
                 .navigationBarsPadding()
         ) {
-            // Left slim bar (52dp): Settings, Satellite/Map Layer, Flash — completely outside viewfinder
+            // Left slim bar (56dp): Settings, Map Layer, Aspect/FPS, HDR, Flash — outside viewfinder
             Column(
                 modifier = Modifier
-                    .width(52.dp)
+                    .width(56.dp)
                     .fillMaxHeight()
                     .background(Color.Black)
-                    .padding(vertical = 14.dp),
+                    .padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -449,7 +484,7 @@ fun CameraScreen(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Settings",
                         tint = Color.White,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -458,24 +493,50 @@ fun CameraScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onCycleMapType)
-                        .padding(6.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Layers,
                         contentDescription = "Map Layer",
                         tint = Color(0xFF38BDF8),
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(18.dp)
                             .rotate(animatedIconRotation)
                     )
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(1.dp))
                     Text(
                         text = shortMapTypeLabel(config.mapType),
                         color = Color.White,
-                        fontSize = 9.sp,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
+                if (cameraState.captureMode == CaptureMode.PHOTO) {
+                    HudControlPill(
+                        label = config.aspectRatio.shortLabel,
+                        highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
+                        enabled = !cameraState.isCapturingPhoto,
+                        rotationDeg = animatedIconRotation,
+                        onClick = onCycleAspectRatio
+                    )
+                } else {
+                    HudControlPill(
+                        label = "${config.videoFps.shortLabel}F",
+                        highlighted = config.videoFps != VideoFpsOption.AUTO,
+                        enabled = !cameraState.isRecording,
+                        rotationDeg = animatedIconRotation,
+                        onClick = onCycleVideoFps
+                    )
+                }
+
+                HudControlPill(
+                    label = "HDR",
+                    highlighted = config.hdrEnabled,
+                    enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
+                    rotationDeg = animatedIconRotation,
+                    onClick = onToggleHdr
+                )
 
                 if (cameraState.hasFlashUnit) {
                     MinimalIconButton(
@@ -486,11 +547,11 @@ fun CameraScreen(
                             imageVector = flashIcon(cameraState.flashSetting),
                             contentDescription = "Flash",
                             tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 } else {
-                    Spacer(modifier = Modifier.size(36.dp))
+                    Spacer(modifier = Modifier.size(34.dp))
                 }
             }
 
@@ -537,7 +598,15 @@ fun CameraScreen(
 
                 ShutterButton(
                     cameraState = cameraState,
-                    onCapturePhoto = { cameraController.capturePhoto(snapshot, mapBitmap, config, onMediaCaptured) },
+                    onCapturePhoto = {
+                        cameraController.capturePhoto(
+                            snapshot = snapshot,
+                            mapBitmap = mapBitmap,
+                            config = config,
+                            targetAspectRatio = measuredPhotoTargetAspect,
+                            onComplete = onMediaCaptured
+                        )
+                    },
                     onToggleVideo = { cameraController.toggleVideoRecording(snapshot, onMediaCaptured) }
                 )
 
@@ -564,9 +633,9 @@ fun CameraScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (cameraState.hasFlashUnit) {
                     MinimalIconButton(
@@ -577,59 +646,85 @@ fun CameraScreen(
                             imageVector = flashIcon(cameraState.flashSetting),
                             contentDescription = "Flash",
                             tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(36.dp))
                 }
 
-                CompactGpsPill(
-                    snapshot = snapshot,
-                    activeLensLabel = "${cameraState.activeLensLabel} • ${cameraState.activeResolutionLabel}".trim(' ', '•'),
-                    onClick = { showLocationSheet = true }
+                HudControlPill(
+                    label = "HDR",
+                    highlighted = config.hdrEnabled,
+                    enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
+                    rotationDeg = animatedIconRotation,
+                    onClick = onToggleHdr
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(Color(0xFF141820))
-                            .clickable(onClick = onCycleMapType)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = "Map Layer",
-                            tint = Color(0xFF38BDF8),
-                            modifier = Modifier
-                                .size(14.dp)
-                                .rotate(animatedIconRotation)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = shortMapTypeLabel(config.mapType),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    CompactGpsPill(
+                        snapshot = snapshot,
+                        activeLensLabel = "${cameraState.activeLensLabel} • ${
+                            if (cameraState.captureMode == CaptureMode.VIDEO) cameraState.activeFpsLabel else cameraState.activeResolutionLabel
+                        }".trim(' ', '•'),
+                        onClick = { showLocationSheet = true }
+                    )
+                }
 
-                    MinimalIconButton(
-                        onClick = onOpenSettings,
-                        rotationDeg = animatedIconRotation
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                if (cameraState.captureMode == CaptureMode.PHOTO) {
+                    HudControlPill(
+                        label = config.aspectRatio.shortLabel,
+                        highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
+                        enabled = !cameraState.isCapturingPhoto,
+                        rotationDeg = animatedIconRotation,
+                        onClick = onCycleAspectRatio
+                    )
+                } else {
+                    HudControlPill(
+                        label = if (config.videoFps == VideoFpsOption.AUTO) "AUTO" else "${config.videoFps.targetFps}p",
+                        highlighted = config.videoFps != VideoFpsOption.AUTO,
+                        enabled = !cameraState.isRecording,
+                        rotationDeg = animatedIconRotation,
+                        onClick = onCycleVideoFps
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(Color(0xFF141820))
+                        .clickable(onClick = onCycleMapType)
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = "Map Layer",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier
+                            .size(13.dp)
+                            .rotate(animatedIconRotation)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = shortMapTypeLabel(config.mapType),
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                MinimalIconButton(
+                    onClick = onOpenSettings,
+                    rotationDeg = animatedIconRotation
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
 
@@ -702,7 +797,15 @@ fun CameraScreen(
                     )
                     ShutterButton(
                         cameraState = cameraState,
-                        onCapturePhoto = { cameraController.capturePhoto(snapshot, mapBitmap, config, onMediaCaptured) },
+                        onCapturePhoto = {
+                            cameraController.capturePhoto(
+                                snapshot = snapshot,
+                                mapBitmap = mapBitmap,
+                                config = config,
+                                targetAspectRatio = measuredPhotoTargetAspect,
+                                onComplete = onMediaCaptured
+                            )
+                        },
                         onToggleVideo = { cameraController.toggleVideoRecording(snapshot, onMediaCaptured) }
                     )
                     FlipLensButton(
@@ -722,6 +825,199 @@ fun CameraScreen(
             onRefresh = onRefreshLocation,
             onDismiss = { showLocationSheet = false }
         )
+    }
+}
+
+/**
+ * Apple-minimal HUD pill button used for HDR, Aspect Ratio, and Video FPS toggles.
+ */
+@Composable
+private fun HudControlPill(
+    label: String,
+    highlighted: Boolean,
+    enabled: Boolean,
+    rotationDeg: Float,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(if (highlighted) AppleAmber.copy(alpha = 0.22f) else Color(0xFF141820))
+            .border(
+                width = 0.85.dp,
+                color = if (highlighted) AppleAmber else Color(0x33FFFFFF),
+                shape = RoundedCornerShape(99.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .rotate(rotationDeg)
+            .padding(horizontal = 8.dp, vertical = 4.5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (highlighted) AppleAmber else Color(0xFFE2E8F0),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Tap-to-Focus reticle with integrated Apple Camera vertical Sun Exposure (EV) slider.
+ */
+@Composable
+private fun FocusAndExposureOverlay(
+    tapOffset: Offset,
+    viewportSize: IntSize,
+    cameraState: CameraUiState,
+    onAdjustExposureFraction: (Float) -> Unit,
+    onResetExposure: () -> Unit
+) {
+    val density = LocalDensity.current
+    val latestAdjust by rememberUpdatedState(onAdjustExposureFraction)
+
+    val reticleSizeDp = 56.dp
+    val sliderHitWidthDp = 42.dp
+    val sliderHeightDp = 128.dp
+    val trackHeightDp = 104.dp
+
+    val reticlePx = with(density) { reticleSizeDp.toPx() }
+    val halfReticlePx = reticlePx / 2f
+    val sliderWidthPx = with(density) { sliderHitWidthDp.toPx() }
+    val sliderHeightPx = with(density) { sliderHeightDp.toPx() }
+    val trackHeightPx = with(density) { trackHeightDp.toPx() }
+    val gapPx = with(density) { 8.dp.toPx() }
+    val marginPx = with(density) { 8.dp.toPx() }
+
+    val viewW = viewportSize.width.toFloat().coerceAtLeast(reticlePx + marginPx * 2f)
+    val viewH = viewportSize.height.toFloat().coerceAtLeast(sliderHeightPx + marginPx * 2f)
+
+    val reticleLeft = (tapOffset.x - halfReticlePx).coerceIn(marginPx, viewW - reticlePx - marginPx)
+    val reticleTop = (tapOffset.y - halfReticlePx).coerceIn(marginPx, viewH - reticlePx - marginPx)
+
+    val placeSliderRight = (reticleLeft + reticlePx + gapPx + sliderWidthPx) <= (viewW - marginPx)
+    val sliderLeft = if (placeSliderRight) {
+        reticleLeft + reticlePx + gapPx
+    } else {
+        (reticleLeft - gapPx - sliderWidthPx).coerceAtLeast(marginPx)
+    }
+    val sliderTop = (tapOffset.y - sliderHeightPx / 2f).coerceIn(marginPx, viewH - sliderHeightPx - marginPx)
+
+    val evFraction = NativeCameraController.exposureIndexToFraction(
+        index = cameraState.exposureIndex,
+        minIdx = cameraState.exposureMinIndex,
+        maxIdx = cameraState.exposureMaxIndex
+    )
+    val evValue = cameraState.exposureIndex * cameraState.exposureStepEv
+
+    // Focus Reticle (also accepts vertical drag so user can swipe immediately on the reticle)
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(reticleLeft.roundToInt(), reticleTop.roundToInt()) }
+            .size(reticleSizeDp)
+            .border(1.75.dp, AppleAmber, RoundedCornerShape(8.dp))
+            .then(
+                if (cameraState.isExposureSupported) {
+                    Modifier.pointerInput(tapOffset) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            // Dragging UP increases EV brightness
+                            latestAdjust(-(dragAmount / trackHeightPx))
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        // Inner reticle crosshair ticks
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val tick = 4.dp.toPx()
+            val midX = size.width / 2f
+            val midY = size.height / 2f
+            drawLine(AppleAmber, Offset(midX, 0f), Offset(midX, tick), strokeWidth = 1.5.dp.toPx())
+            drawLine(AppleAmber, Offset(midX, size.height - tick), Offset(midX, size.height), strokeWidth = 1.5.dp.toPx())
+            drawLine(AppleAmber, Offset(0f, midY), Offset(tick, midY), strokeWidth = 1.5.dp.toPx())
+            drawLine(AppleAmber, Offset(size.width - tick, midY), Offset(size.width, midY), strokeWidth = 1.5.dp.toPx())
+        }
+    }
+
+    if (cameraState.isExposureSupported) {
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(sliderLeft.roundToInt(), sliderTop.roundToInt()) }
+                .width(sliderHitWidthDp)
+                .height(sliderHeightDp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0x66090C10))
+                .pointerInput(tapOffset) {
+                    detectVerticalDragGestures { change, dragAmount ->
+                        change.consume()
+                        latestAdjust(-(dragAmount / trackHeightPx))
+                    }
+                }
+                .clickable { onResetExposure() },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (cameraState.exposureIndex != 0) {
+                Text(
+                    text = String.format(Locale.US, "%+.1f EV", evValue),
+                    color = AppleAmber,
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(24.dp)
+                    .height(trackHeightDp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val sunSizeDp = 16.dp
+                val sunSizePx = with(density) { sunSizeDp.toPx() }
+                val usableTrackPx = (trackHeightPx - sunSizePx).coerceAtLeast(1f)
+                val sunTopPx = ((1f - evFraction) * usableTrackPx).roundToInt()
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    drawLine(
+                        color = AppleAmber.copy(alpha = 0.55f),
+                        start = Offset(cx, sunSizePx / 2f),
+                        end = Offset(cx, size.height - sunSizePx / 2f),
+                        strokeWidth = 1.5.dp.toPx()
+                    )
+                    // Neutral EV midpoint notch
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.7f),
+                        start = Offset(cx - 4.dp.toPx(), size.height / 2f),
+                        end = Offset(cx + 4.dp.toPx(), size.height / 2f),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(0, sunTopPx) }
+                        .size(sunSizeDp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC090C10)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WbSunny,
+                        contentDescription = "Exposure",
+                        tint = AppleAmber,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
