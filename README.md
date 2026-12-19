@@ -6,16 +6,15 @@
 
 ## Download APK
 
-> **Latest Release (`v1.3.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.4.0`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.3.0`
-- **Viewfinder Aspect Ratio (`3:4`, `9:16`, `1:1`, `Full`):** Switch framing live from the HUD pill or Settings; captured photos automatically match the selected aspect ratio.
-- **Video Frame Rate (`Auto`, `24`, `30`, `60 fps`):** Choose your target FPS directly from the Video HUD or Settings, with automatic fallback to hardware-supported ranges.
-- **Tap-to-Focus + Exposure (`EV`) Control:** Tap anywhere on the viewfinder to focus and reveal a vertical Apple-style sun EV slider—drag the slider or swipe vertically to brighten/darken exposure with live EV readout.
-- **HDR Mode (`ON` / `OFF`):** Photo HDR combines Camera2 HDR scene hints with 3-frame bracketed exposure fusion (`HdrFusionProcessor`) to recover highlights and lift shadows; Video HDR enables 10-bit HLG (`HLG_10_BIT`) on supported devices with safe fallback.
+### What's New in `v1.4.0`
+- **iPhone iOS 26 Liquid Glass Design:** Translucent frosted-glass control capsules with specular rim highlights, animated Liquid Glass `PHOTO | VIDEO` switcher pill, halo shutter button, translucent lens dots & ruler drawer, and matching glass Settings cards.
+- **Cleaner Top Bar (No `±` Accuracy Pill Clutter):** Removed the top bar telemetry/accuracy pill across both Portrait and Landscape so the top edge stays clean while GPS lock, accuracy, and map inspection stay tucked cleanly on the bottom card.
+- **Instant, Crisp iPhone-Style Photo Light & Smart HDR Processing:** Replaced slow multi-frame capture bracketing (which caused shutter delay and motion blur) with fast single-frame capture paired with in-place strip-based computational light balancing, Retinex shadow/highlight recovery, noise-gated micro-sharpening, warm daylight color balance, and perceptual vibrance (`HdrFusionProcessor`). Every photo—both standard and **HDR**—now shoots instantaneously with sharper edges and brighter, richer lighting.
 
 ### How to Install the APK on Android
 1. On your Android phone, tap **[Download GeoLens.apk](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**.
@@ -27,10 +26,10 @@
 
 ## Key Features
 
-- **Minimal Portrait & Landscape Camera UI**: Clean Apple Camera-inspired viewfinder where flash, aspect ratio, FPS, HDR, settings, map layer toggle, mode switcher, and shutter stay outside the framing area, and icons rotate automatically (`fullSensor`) as you turn your phone.
+- **Apple iOS 26 Liquid Glass Camera UI**: Translucent specular glass capsules for Flash, HDR, Aspect Ratio, Video FPS, Map Layer, Settings, sliding `PHOTO | VIDEO` switcher, and halo shutter. Viewfinder stays clean without top-bar GPS/accuracy pill clutter, and icons rotate automatically (`fullSensor`) as you turn your phone.
 - **Multi-Lens Detection & Automatic Optical Zoom Switching**: Probes the device's Ultra-Wide, Primary, Telephoto (e.g., 3x/5x), and Front cameras via Camera2/CameraX (`CameraLensClassifier`). Smooth pinch gestures or dragging the logarithmic tick zoom ruler automatically switches optical lenses when crossing zoom boundaries (with standalone sensor priority and logical fallback).
-- **Viewfinder Aspect Ratio & Exposure Control**: Cycle photo framing (`3:4` default, `9:16`, `1:1`, `Full`) and tap anywhere on the preview to focus while sliding the integrated vertical Exposure (`EV`) sun control up or down.
-- **HDR Photo Fusion & 10-bit HLG Video + Selectable FPS**: Toggle **HDR** on/off for multi-frame bracketed photo fusion and hardware 10-bit HLG video recording, plus switch video frame rates (`Auto`, `24`, `30`, `60 fps`).
+- **Viewfinder Aspect Ratio & Exposure Control**: Cycle photo framing (`3:4` default, `9:16`, `1:1`, `Full`) and tap anywhere on the preview to focus while sliding the integrated Liquid Glass vertical Exposure (`EV`) sun control up or down.
+- **Instant iPhone-Style Light Enhancement, Smart HDR & Selectable FPS**: Single-frame computational light correction, multi-scale shadow/highlight recovery, noise-gated sharpening, and perceptual vibrance eliminate dark photos and slow-shutter blur; Video mode also supports 10-bit HLG HDR and selectable FPS (`Auto`, `24`, `30`, `60 fps`).
 - **Live Map Thumbnail & Address Overlay**:
   - **Map Layers:** Satellite *(default)*, Hybrid, Google Street, and Terrain.
   - **Coordinate Formats:** Degrees Minutes Seconds `DMS` *(default)* and Decimal Degrees `DD`.
@@ -39,7 +38,7 @@
   - **Photo Mode:** Full-resolution capture (configurable: `Max`, `12 MP`, `8 MP`, `4 MP`) stamped via `PhotoStampProcessor` + full GPS EXIF written via `ExifMetadataWriter`, saved to `Pictures/GeoLens`.
   - **Video Mode:** Real-time OpenGL `OverlayEffect` (`VideoOverlayEffectManager`) burns the live GPS Map card directly onto video frames while recording (configurable: `4K`, `1080p`, `720p`, `480p`), saved with ISO-6709 GPS metadata to `Movies/GeoLens`.
 - **In-App Stamped Gallery & Location Inspector**:
-  - Tap the live bottom stamp card or top GPS status pill to view coordinates in both Decimal & DMS, satellite lock counts (`GnssStatus`), copy coordinates, or open the spot directly in Google Maps (`LocationDetailsSheet`).
+  - Tap the live bottom Liquid Glass stamp card anytime to view coordinates in both Decimal & DMS, satellite lock counts (`GnssStatus`), accuracy, copy coordinates, or open the spot directly in Google Maps (`LocationDetailsSheet`).
   - Tap the bottom-left gallery thumbnail to browse captured photos/videos, inspect embedded EXIF GPS metadata, jump to Google Maps, share, or delete (`GalleryScreen`).
 - **3 Card Templates**: `Dark Glass`, `Light Card`, and `Compact Bar` with individual field toggles and live preview in Settings.
 
@@ -48,7 +47,7 @@
 ## How to Use GeoLens
 
 1. **Grant Permissions:** Allow **Camera**, **Precise Location**, and **Audio Recording** (needed for video sound).
-2. **Wait for GPS Lock:** The top GPS pill turns **green** (`±m`) once coordinates lock. Tap the pill anytime to open detailed telemetry or force a GPS refresh.
+2. **Wait for GPS Lock:** The bottom stamp card's location indicator turns **green** once coordinates lock. Tap the bottom card anytime to open full telemetry or tap its GPS button to force a refresh.
 3. **Zoom & Switch Lenses:**
    - Tap any lens dot (`0.7x`, `1x`, `3x`, etc.), pinch directly on the viewfinder, or drag sideways (Portrait) / vertically (Landscape) along the zoom dial to expand the logarithmic zoom ruler.
    - Zooming out `< 1x` switches to your Ultra-Wide lens; zooming past your telephoto stop (e.g., `3x`) switches to your dedicated Telephoto lens.
@@ -101,15 +100,16 @@
 | Module | Purpose |
 |---|---|
 | `camera/CameraLensCatalog.kt` | Discovers Ultra-Wide / Primary / Telephoto / Front cameras, cropped FOV math, zoom ruler math, and switch plans |
-| `camera/NativeCameraController.kt` | CameraX lifecycle binding, resolution/FPS/HDR configuration, exposure compensation, 3-frame HDR bracketing, synchronous zoom gestures, and orientation sync |
+| `camera/NativeCameraController.kt` | CameraX lifecycle binding, fast low-latency shutter capture, FPS/10-bit HLG HDR configuration, exposure compensation, synchronous zoom gestures, and orientation sync |
 | `camera/VideoOverlayEffectManager.kt` | OpenGL `OverlayEffect` pipeline drawing live GPS map stamps onto video streams |
 | `location/LocationEngine.kt` | Combines Google Play Services `FusedLocationProviderClient`, native `GPS_PROVIDER`, `GnssStatus`, and compass sensors |
 | `maps/ReverseGeocoder.kt` | Multi-tier reverse geocoding (Google API -> Android GMS Geocoder -> Nominatim) |
 | `maps/MapTileProvider.kt` | Google Static Maps / Web Mercator 3x3 tile stitching / offline radar card + memory LRU cache |
-| `stamp/HdrFusionProcessor.kt` | Hand-held pyramid alignment, Mertens-style multi-exposure fusion, highlight/shadow recovery, and filmic S-curve fallback |
-| `stamp/PhotoStampProcessor.kt` | EXIF upright orientation transform, WYSIWYG aspect-ratio center crop, HDR fusion entry point, stamp burning, EXIF GPS writing, and `MediaStore` insert |
+| `stamp/HdrFusionProcessor.kt` | Single-shot iPhone-style light correction, multi-scale Retinex shadow/highlight recovery, noise-gated sharpening, and perceptual vibrance |
+| `stamp/PhotoStampProcessor.kt` | EXIF upright orientation transform, WYSIWYG aspect-ratio center crop, computational light/HDR pass, stamp burning, EXIF GPS writing, and `MediaStore` insert |
 | `stamp/StampCardRenderer.kt` | Shared Canvas renderer used identically in Settings preview, Photos, and Video OpenGL overlay |
-| `ui/screens/` & `ui/components/` | Jetpack Compose camera HUD, zoom ruler, Settings, Location Inspector sheet, and Gallery |
+| `ui/components/LiquidGlass.kt` | Shared iOS 26 Liquid Glass modifiers, specular gradient rims, pill capsules, and circle buttons |
+| `ui/screens/` & `ui/components/` | Liquid Glass camera HUD, zoom ruler, Settings, Location Inspector sheet, and Gallery |
 
 ---
 

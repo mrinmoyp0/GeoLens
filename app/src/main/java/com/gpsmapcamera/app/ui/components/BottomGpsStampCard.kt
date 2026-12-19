@@ -60,16 +60,6 @@ fun BottomGpsStampCard(
     compact: Boolean = false
 ) {
     val isLight = config.template == StampTemplate.LIGHT_CARD
-    val cardBg = when (config.template) {
-        StampTemplate.DARK_GLASS -> Color(0xB8090E18)
-        StampTemplate.LIGHT_CARD -> Color(0xE0F8FAFC)
-        StampTemplate.MINIMAL_BAR -> Color(0xA6060A12)
-    }
-    val borderColor = when (config.template) {
-        StampTemplate.DARK_GLASS -> Color(0x5538BDF8)
-        StampTemplate.LIGHT_CARD -> Color(0x8094A3B8)
-        StampTemplate.MINIMAL_BAR -> Color(0x3DFFFFFF)
-    }
     val primaryColor = if (isLight) Color(0xFF0F172A) else Color.White
     val secondaryColor = if (isLight) Color(0xFF334155) else Color(0xFFDCE4F0)
     val mutedColor = if (isLight) Color(0xFF475569) else Color(0xFF9CB0CC)
@@ -80,14 +70,32 @@ fun BottomGpsStampCard(
 
     val mapBoxSize = if (compact) 52.dp else 74.dp
     val cardPadding = if (compact) 7.dp else 9.dp
-    val cornerRadius = if (compact) 12.dp else 15.dp
+    val cornerRadius = if (compact) 14.dp else 18.dp
+    val cardShape = RoundedCornerShape(cornerRadius)
+
+    val cardModifier = when (config.template) {
+        StampTemplate.DARK_GLASS -> Modifier.liquidGlass(
+            shape = cardShape,
+            tintColor = Color(0xFF141C2B),
+            surfaceAlphaScale = 1.45f,
+            borderWidth = 0.9.dp
+        )
+        StampTemplate.LIGHT_CARD -> Modifier
+            .clip(cardShape)
+            .background(Color(0xE0F8FAFC))
+            .border(0.9.dp, Color(0x8CFFFFFF), cardShape)
+        StampTemplate.MINIMAL_BAR -> Modifier.liquidGlass(
+            shape = cardShape,
+            tintColor = Color(0xFF0B1018),
+            surfaceAlphaScale = 1.25f,
+            borderWidth = 0.8.dp
+        )
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(cardBg)
-            .border(1.dp, borderColor, RoundedCornerShape(cornerRadius))
+            .then(cardModifier)
             .clickable(onClick = onCardClick)
             .padding(cardPadding),
         verticalAlignment = Alignment.CenterVertically

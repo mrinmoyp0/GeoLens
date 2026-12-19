@@ -48,7 +48,6 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import com.google.common.util.concurrent.ListenableFuture
 import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.stamp.AspectRatioOption
 import com.gpsmapcamera.app.stamp.CapturedMediaResult
@@ -66,14 +65,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -261,10 +256,15 @@ class NativeCameraController(private val context: Context) {
 
         _state.value = _state.value.copy(
             isHdrActive = hdrEnabled,
-            hdrModeLabel = if (hdrEnabled) "HDR" else "Off"
+            hdrModeLabel = when {
+                !hdrEnabled -> "Off"
+                _state.value.captureMode == CaptureMode.VIDEO -> "HDR"
+                else -> "Smart HDR"
+            }
         )
 
-        val needsRebind = resChanged || aspectFamilyChanged || fpsChanged || hdrChanged
+        val needsRebind = resChanged || aspectFamilyChanged || fpsChanged ||
+            (hdrChanged && _state.value.captureMode == CaptureMode.VIDEO)
         if (needsRebind && !_state.value.isRecording && !_state.value.isCapturingPhoto && cameraProvider != null) {
             rebind()
         }
@@ -550,144 +550,35 @@ class NativeCameraController(private val context: Context) {
         val captureStampTime = System.currentTimeMillis()
         val stampedSnapshot = snapshot.copy(timestampMillis = captureStampTime)
 
-        if (!config.hdrEnabled) {
-            capture.takePicture(
-                ContextCompat.getMainExecutor(context),
-                object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(image: ImageProxy) {
-                        scope.launch {
-                            val result = PhotoStampProcessor.processAndSave(
-                                context = context,
-                                imageProxy = image,
-                                snapshot = stampedSnapshot,
-                                mapBitmap = mapBitmap,
-                                config = config,
-                                mirrorHorizontally = isFront,
-                                targetAspectRatio = targetAspectRatio
-                            )
-                            _state.value = _state.value.copy(isCapturingPhoto = false)
-                            onComplete(result)
-                        }
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        _state.value = _state.value.copy(
-                            isCapturingPhoto = false,
-                            errorMessage = exception.localizedMessage ?: "Capture failed"
+        capture.takePicture(
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    scope.launch {
+                        val result = PhotoStampProcessor.processAndSave(
+                            context = context,
+                            imageProxy = image,
+                            snapshot = stampedSnapshot,
+                            mapBitmap = mapBitmap,
+                            config = config,
+                            mirrorHorizontally = isFront,
+                            targetAspectRatio = targetAspectRatio
                         )
-                        onComplete(Result.failure(exception))
-                    }
-                }
-            )
-            return
-        }
-
-        // Computational HDR Photo: capture exposure-bracketed frames (base, underexposed, overexposed)
-        // when supported, then align and fuse highlights + shadows before stamping & saving EXIF.
-        scope.launch {
-            val camera = boundCamera
-            val expState = camera?.cameraInfo?.exposureState
-            val originalEv = _state.value.exposureIndex
-            var baseImg: ImageProxy? = null
-            var darkImg: ImageProxy? = null
-            var brightImg: ImageProxy? = null
-            var restoreNeeded = false
-            try {
-                baseImg = takePictureAsync(capture)
-
-                if (camera != null && expState != null && expState.isExposureCompensationSupported) {
-                    val minIdx = expState.exposureCompensationRange.lower
-                    val maxIdx = expState.exposureCompensationRange.upper
-                    val stepEv = expState.exposureCompensationStep.toFloat().coerceAtLeast(0.1f)
-                    val deltaSteps = (1.6f / stepEv).roundToInt().coerceAtLeast(1)
-                    val darkIdx = (originalEv - deltaSteps).coerceIn(minIdx, maxIdx)
-                    val brightIdx = (originalEv + deltaSteps).coerceIn(minIdx, maxIdx)
-
-                    if (darkIdx < originalEv && brightIdx > originalEv) {
-                        restoreNeeded = true
-                        withTimeoutOrNull(450L) { camera.cameraControl.setExposureCompensationIndex(darkIdx).awaitFuture() }
-                        delay(85L)
-                        darkImg = runCatching { takePictureAsync(capture) }.getOrNull()
-
-                        withTimeoutOrNull(450L) { camera.cameraControl.setExposureCompensationIndex(brightIdx).awaitFuture() }
-                        delay(85L)
-                        brightImg = runCatching { takePictureAsync(capture) }.getOrNull()
+                        _state.value = _state.value.copy(isCapturingPhoto = false)
+                        onComplete(result)
                     }
                 }
 
-                if (restoreNeeded && camera != null) {
-                    runCatching { camera.cameraControl.setExposureCompensationIndex(originalEv) }
-                    restoreNeeded = false
-                }
-
-                val result = PhotoStampProcessor.processAndSaveHdr(
-                    context = context,
-                    baseImage = baseImg,
-                    darkImage = darkImg,
-                    brightImage = brightImg,
-                    snapshot = stampedSnapshot,
-                    mapBitmap = mapBitmap,
-                    config = config,
-                    mirrorHorizontally = isFront,
-                    targetAspectRatio = targetAspectRatio
-                )
-                baseImg = null
-                darkImg = null
-                brightImg = null
-                _state.value = _state.value.copy(isCapturingPhoto = false)
-                onComplete(result)
-            } catch (t: Throwable) {
-                runCatching { baseImg?.close() }
-                runCatching { darkImg?.close() }
-                runCatching { brightImg?.close() }
-                _state.value = _state.value.copy(
-                    isCapturingPhoto = false,
-                    errorMessage = t.localizedMessage ?: "HDR capture failed"
-                )
-                onComplete(Result.failure(t))
-            } finally {
-                if (restoreNeeded && camera != null) {
-                    runCatching { camera.cameraControl.setExposureCompensationIndex(originalEv) }
+                override fun onError(exception: ImageCaptureException) {
+                    _state.value = _state.value.copy(
+                        isCapturingPhoto = false,
+                        errorMessage = exception.localizedMessage ?: "Capture failed"
+                    )
+                    onComplete(Result.failure(exception))
                 }
             }
-        }
+        )
     }
-
-    private suspend fun takePictureAsync(capture: ImageCapture): ImageProxy =
-        suspendCancellableCoroutine { cont ->
-            capture.takePicture(
-                ContextCompat.getMainExecutor(context),
-                object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(image: ImageProxy) {
-                        if (cont.isActive) {
-                            cont.resume(image)
-                        } else {
-                            image.close()
-                        }
-                    }
-
-                    override fun onError(exception: ImageCaptureException) {
-                        if (cont.isActive) {
-                            cont.resumeWithException(exception)
-                        }
-                    }
-                }
-            )
-        }
-
-    private suspend fun <T> ListenableFuture<T>.awaitFuture(): T =
-        suspendCancellableCoroutine { cont ->
-            addListener(
-                {
-                    try {
-                        if (cont.isActive) cont.resume(get())
-                    } catch (t: Throwable) {
-                        if (cont.isActive) cont.resumeWithException(t)
-                    }
-                },
-                ContextCompat.getMainExecutor(context)
-            )
-        }
 
     @SuppressLint("MissingPermission")
     fun toggleVideoRecording(
@@ -802,7 +693,9 @@ class NativeCameraController(private val context: Context) {
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(previewResolutionSelector)
             .setTargetRotation(displayRot)
-        applyHdrSceneHintIfSupported(previewBuilder, previewCamInfo, hdrSetting)
+        if (mode == CaptureMode.VIDEO) {
+            applyHdrSceneHintIfSupported(previewBuilder, previewCamInfo, hdrSetting)
+        }
         val preview = previewBuilder.build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
         previewUseCase = preview
@@ -903,8 +796,7 @@ class NativeCameraController(private val context: Context) {
             mode == CaptureMode.VIDEO && activeDynRange != null && isHdrBitDepth(activeDynRange) -> "10-bit HLG"
             hasSceneHdr && mode == CaptureMode.VIDEO -> "Scene HDR"
             mode == CaptureMode.VIDEO -> "HDR"
-            hasSceneHdr -> "Multi-Frame + HAL HDR"
-            else -> "Multi-Frame HDR"
+            else -> "Smart HDR"
         }
 
         val fpsLabel = if (mode == CaptureMode.VIDEO) {
@@ -1020,10 +912,9 @@ class NativeCameraController(private val context: Context) {
                 .build()
 
             val imgBuilder = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .setResolutionSelector(photoResSelector)
                 .setTargetRotation(currentPhysicalRotation)
-            applyHdrSceneHintIfSupported(imgBuilder, cameraInfo, hdrSetting)
             val imgCap = imgBuilder.build()
             imageCaptureUseCase = imgCap
 

@@ -56,6 +56,8 @@ import com.gpsmapcamera.app.stamp.StampCardRenderer
 import com.gpsmapcamera.app.stamp.StampConfig
 import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.stamp.VideoResolutionOption
+import com.gpsmapcamera.app.ui.components.LiquidGlassTokens
+import com.gpsmapcamera.app.ui.components.liquidGlass
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,16 +109,16 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF090C10),
+        containerColor = Color(0xFF06090F),
         topBar = {
             TopAppBar(
-                title = { Text("GeoLens • Stamp & Map Settings", color = Color.White, fontSize = 17.sp) },
+                title = { Text("GeoLens • Settings", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0F172A))
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xCC0D121B))
             )
         }
     ) { padding ->
@@ -267,15 +269,15 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard("HDR Mode") {
-                ToggleRow("Enable Computational & HAL HDR", config.hdrEnabled) { enabled ->
+            SectionCard("HDR & Light Processing") {
+                ToggleRow("Smart HDR Photo & 10-bit Video HDR", config.hdrEnabled) { enabled ->
                     onUpdateConfig { it.copy(hdrEnabled = enabled) }
                 }
                 Text(
                     text = if (config.hdrEnabled) {
-                        "ON: Uses multi-exposure highlight/shadow fusion for photos + HAL Scene/10-bit HDR when supported."
+                        "ON: Single-frame Smart HDR shadow/highlight recovery, bright light lift & crisp sharpening (zero slow blur) + 10-bit HLG Video HDR."
                     } else {
-                        "OFF: Standard single-frame fast shutter capture."
+                        "OFF: Fast natural light balance & clarity correction for bright, crisp photos."
                     },
                     color = Color(0xFF94A3B8),
                     fontSize = 11.5.sp
@@ -360,9 +362,12 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF111827))
-            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(14.dp))
+            .liquidGlass(
+                shape = RoundedCornerShape(18.dp),
+                tintColor = Color(0xFF141C2B),
+                surfaceAlphaScale = 1.25f,
+                borderWidth = 0.85.dp
+            )
             .padding(14.dp)
     ) {
         Text(
@@ -385,15 +390,19 @@ private fun ChoicePill(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0xFF38BDF8) else Color(0xFF1E293B))
+            .liquidGlass(
+                shape = RoundedCornerShape(99.dp),
+                highlighted = selected,
+                tintColor = if (selected) null else Color(0xFF1E293B),
+                surfaceAlphaScale = 1.15f
+            )
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) Color(0xFF090C10) else Color.White,
+            color = if (selected) LiquidGlassTokens.AccentGold else Color(0xFFE2E8F0),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
         )

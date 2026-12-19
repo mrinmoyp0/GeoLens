@@ -14,6 +14,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +28,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,7 +64,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -81,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,6 +118,10 @@ import com.gpsmapcamera.app.stamp.CapturedMediaResult
 import com.gpsmapcamera.app.stamp.StampConfig
 import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.ui.components.BottomGpsStampCard
+import com.gpsmapcamera.app.ui.components.LiquidGlassCircleButton
+import com.gpsmapcamera.app.ui.components.LiquidGlassPill
+import com.gpsmapcamera.app.ui.components.LiquidGlassTokens
+import com.gpsmapcamera.app.ui.components.liquidGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -317,9 +324,21 @@ fun CameraScreen(
                     .aspectRatio(resolvedAspect)
             }
 
+            val bezelRadius = if (isLandscape) 18.dp else 22.dp
             Box(
                 modifier = frameModifier
-                    .clip(RoundedCornerShape(if (isLandscape) 8.dp else 10.dp))
+                    .clip(RoundedCornerShape(bezelRadius))
+                    .border(
+                        width = 0.7.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                Color(0x3DFFFFFF),
+                                Color(0x12FFFFFF),
+                                Color(0x28FFFFFF)
+                            )
+                        ),
+                        shape = RoundedCornerShape(bezelRadius)
+                    )
                     .onSizeChanged { viewfinderSizePx = it }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, _, zoom, _ ->
@@ -359,17 +378,8 @@ fun CameraScreen(
                     )
                 }
 
-                // Landscape: Minimal corner GPS status capsule + REC pill + sleek right-edge vertical zoom
+                // Landscape: Clean viewfinder with only REC badge (when recording), right vertical zoom, and bottom card
                 if (isLandscape) {
-                    CompactGpsPill(
-                        snapshot = snapshot,
-                        activeLensLabel = cameraState.activeLensLabel,
-                        onClick = { showLocationSheet = true },
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                    )
-
                     if (cameraState.isRecording) {
                         RecordingBadge(
                             durationSec = cameraState.recordingDurationSec,
@@ -444,11 +454,14 @@ fun CameraScreen(
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(horizontal = 12.dp, vertical = 42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xD97F1D1D))
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .liquidGlass(
+                                shape = RoundedCornerShape(99.dp),
+                                tintColor = Color(0xFFDC2626),
+                                surfaceAlphaScale = 1.4f
+                            )
                             .clickable { cameraController.clearError() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(text = msg, color = Color.White, fontSize = 11.sp)
                     }
@@ -458,7 +471,7 @@ fun CameraScreen(
     }
 
     if (isLandscape) {
-        // Apple Camera Landscape: [Slim Left Utilities] | [Unobstructed Viewfinder + Right Zoom] | [Right Shutter Rail]
+        // Apple iOS 26 Liquid Glass Landscape: [Floating Glass Left Utilities] | [Viewfinder + Right Zoom] | [Right Shutter Rail]
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -466,92 +479,116 @@ fun CameraScreen(
                 .displayCutoutPadding()
                 .navigationBarsPadding()
         ) {
-            // Left slim bar (56dp): Settings, Map Layer, Aspect/FPS, HDR, Flash — outside viewfinder
+            // Left Liquid Glass control rail (66dp) outside viewfinder
             Column(
                 modifier = Modifier
-                    .width(56.dp)
+                    .width(66.dp)
                     .fillMaxHeight()
                     .background(Color.Black)
                     .padding(vertical = 10.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                MinimalIconButton(
-                    onClick = onOpenSettings,
-                    rotationDeg = animatedIconRotation
+                Column(
+                    modifier = Modifier
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
+                        .padding(horizontal = 7.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    GlassIconClusterItem(
+                        onClick = onOpenSettings,
+                        rotationDeg = animatedIconRotation
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    GlassHorizontalDivider()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onCycleMapType)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Map Layer",
+                            tint = LiquidGlassTokens.AccentSky,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .rotate(animatedIconRotation)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = shortMapTypeLabel(config.mapType),
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onCycleMapType)
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
+                        .padding(horizontal = 5.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Layers,
-                        contentDescription = "Map Layer",
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(animatedIconRotation)
-                    )
-                    Spacer(modifier = Modifier.height(1.dp))
-                    Text(
-                        text = shortMapTypeLabel(config.mapType),
-                        color = Color.White,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                    if (cameraState.captureMode == CaptureMode.PHOTO) {
+                        HudControlPill(
+                            label = config.aspectRatio.shortLabel,
+                            highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
+                            enabled = !cameraState.isCapturingPhoto,
+                            rotationDeg = animatedIconRotation,
+                            compactInner = true,
+                            onClick = onCycleAspectRatio
+                        )
+                    } else {
+                        HudControlPill(
+                            label = "${config.videoFps.shortLabel}F",
+                            highlighted = config.videoFps != VideoFpsOption.AUTO,
+                            enabled = !cameraState.isRecording,
+                            rotationDeg = animatedIconRotation,
+                            compactInner = true,
+                            onClick = onCycleVideoFps
+                        )
+                    }
+
+                    GlassHorizontalDivider()
+
+                    HudControlPill(
+                        label = "HDR",
+                        highlighted = config.hdrEnabled,
+                        enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
+                        rotationDeg = animatedIconRotation,
+                        compactInner = true,
+                        onClick = onToggleHdr
                     )
                 }
-
-                if (cameraState.captureMode == CaptureMode.PHOTO) {
-                    HudControlPill(
-                        label = config.aspectRatio.shortLabel,
-                        highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
-                        enabled = !cameraState.isCapturingPhoto,
-                        rotationDeg = animatedIconRotation,
-                        onClick = onCycleAspectRatio
-                    )
-                } else {
-                    HudControlPill(
-                        label = "${config.videoFps.shortLabel}F",
-                        highlighted = config.videoFps != VideoFpsOption.AUTO,
-                        enabled = !cameraState.isRecording,
-                        rotationDeg = animatedIconRotation,
-                        onClick = onCycleVideoFps
-                    )
-                }
-
-                HudControlPill(
-                    label = "HDR",
-                    highlighted = config.hdrEnabled,
-                    enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
-                    rotationDeg = animatedIconRotation,
-                    onClick = onToggleHdr
-                )
 
                 if (cameraState.hasFlashUnit) {
-                    MinimalIconButton(
+                    LiquidGlassCircleButton(
                         onClick = { cameraController.cycleFlash() },
-                        rotationDeg = animatedIconRotation
+                        highlighted = cameraState.flashSetting != FlashSetting.OFF,
+                        modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
                             imageVector = flashIcon(cameraState.flashSetting),
                             contentDescription = "Flash",
                             tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier
+                                .size(19.dp)
+                                .rotate(animatedIconRotation)
                         )
                     }
                 } else {
-                    Spacer(modifier = Modifier.size(34.dp))
+                    Spacer(modifier = Modifier.size(38.dp))
                 }
             }
 
@@ -563,10 +600,10 @@ fun CameraScreen(
                     .padding(vertical = 4.dp)
             )
 
-            // Right Minimal Apple-style Shutter Rail (92dp)
+            // Right Liquid Glass Shutter Rail (98dp)
             Column(
                 modifier = Modifier
-                    .width(92.dp)
+                    .width(98.dp)
                     .fillMaxHeight()
                     .background(Color.Black)
                     .padding(vertical = 12.dp, horizontal = 6.dp),
@@ -578,23 +615,12 @@ fun CameraScreen(
                     iconRotation = animatedIconRotation
                 ) { cameraController.toggleLens() }
 
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    AppleModeText(
-                        label = "PHOTO",
-                        selected = cameraState.captureMode == CaptureMode.PHOTO,
-                        enabled = !cameraState.isRecording,
-                        onClick = { cameraController.setCaptureMode(CaptureMode.PHOTO) }
-                    )
-                    AppleModeText(
-                        label = "VIDEO",
-                        selected = cameraState.captureMode == CaptureMode.VIDEO,
-                        enabled = !cameraState.isRecording,
-                        onClick = { cameraController.setCaptureMode(CaptureMode.VIDEO) }
-                    )
-                }
+                LiquidModeSwitcher(
+                    captureMode = cameraState.captureMode,
+                    enabled = !cameraState.isRecording,
+                    vertical = true,
+                    onSelectMode = { cameraController.setCaptureMode(it) }
+                )
 
                 ShutterButton(
                     cameraState = cameraState,
@@ -620,7 +646,7 @@ fun CameraScreen(
             }
         }
     } else {
-        // Apple Camera Portrait: [Slim Top Strip] -> [WYSIWYG Viewfinder] -> [Minimal Zoom + Mode + Shutter]
+        // Apple iOS 26 Liquid Glass Portrait: [Twin Floating Glass Top Capsules] -> [Viewfinder] -> [Glass Zoom + Glass Mode + Shutter]
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -628,103 +654,116 @@ fun CameraScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Minimal Top Strip (44dp) — outside the viewfinder
+            // Minimal Top Liquid Glass Bar (48dp) — cleanly outside viewfinder with zero accuracy pill clutter
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .padding(horizontal = 10.dp),
+                    .height(48.dp)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (cameraState.hasFlashUnit) {
-                    MinimalIconButton(
-                        onClick = { cameraController.cycleFlash() },
+                // Left Liquid Glass Pill: Flash + HDR
+                Row(
+                    modifier = Modifier
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (cameraState.hasFlashUnit) {
+                        GlassIconClusterItem(
+                            onClick = { cameraController.cycleFlash() },
+                            highlighted = cameraState.flashSetting != FlashSetting.OFF,
+                            rotationDeg = animatedIconRotation
+                        ) {
+                            Icon(
+                                imageVector = flashIcon(cameraState.flashSetting),
+                                contentDescription = "Flash",
+                                tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        GlassVerticalDivider()
+                    }
+
+                    HudControlPill(
+                        label = "HDR",
+                        highlighted = config.hdrEnabled,
+                        enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
+                        rotationDeg = animatedIconRotation,
+                        compactInner = true,
+                        onClick = onToggleHdr
+                    )
+                }
+
+                // Right Liquid Glass Pill: Aspect/FPS + Map Layer + Settings
+                Row(
+                    modifier = Modifier
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (cameraState.captureMode == CaptureMode.PHOTO) {
+                        HudControlPill(
+                            label = config.aspectRatio.shortLabel,
+                            highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
+                            enabled = !cameraState.isCapturingPhoto,
+                            rotationDeg = animatedIconRotation,
+                            compactInner = true,
+                            onClick = onCycleAspectRatio
+                        )
+                    } else {
+                        HudControlPill(
+                            label = if (config.videoFps == VideoFpsOption.AUTO) "AUTO" else "${config.videoFps.targetFps}p",
+                            highlighted = config.videoFps != VideoFpsOption.AUTO,
+                            enabled = !cameraState.isRecording,
+                            rotationDeg = animatedIconRotation,
+                            compactInner = true,
+                            onClick = onCycleVideoFps
+                        )
+                    }
+
+                    GlassVerticalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable(onClick = onCycleMapType)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Map Layer",
+                            tint = LiquidGlassTokens.AccentSky,
+                            modifier = Modifier
+                                .size(13.dp)
+                                .rotate(animatedIconRotation)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = shortMapTypeLabel(config.mapType),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    GlassVerticalDivider()
+
+                    GlassIconClusterItem(
+                        onClick = onOpenSettings,
                         rotationDeg = animatedIconRotation
                     ) {
                         Icon(
-                            imageVector = flashIcon(cameraState.flashSetting),
-                            contentDescription = "Flash",
-                            tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
-                            modifier = Modifier.size(19.dp)
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
-                }
-
-                HudControlPill(
-                    label = "HDR",
-                    highlighted = config.hdrEnabled,
-                    enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
-                    rotationDeg = animatedIconRotation,
-                    onClick = onToggleHdr
-                )
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CompactGpsPill(
-                        snapshot = snapshot,
-                        activeLensLabel = "${cameraState.activeLensLabel} • ${
-                            if (cameraState.captureMode == CaptureMode.VIDEO) cameraState.activeFpsLabel else cameraState.activeResolutionLabel
-                        }".trim(' ', '•'),
-                        onClick = { showLocationSheet = true }
-                    )
-                }
-
-                if (cameraState.captureMode == CaptureMode.PHOTO) {
-                    HudControlPill(
-                        label = config.aspectRatio.shortLabel,
-                        highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
-                        enabled = !cameraState.isCapturingPhoto,
-                        rotationDeg = animatedIconRotation,
-                        onClick = onCycleAspectRatio
-                    )
-                } else {
-                    HudControlPill(
-                        label = if (config.videoFps == VideoFpsOption.AUTO) "AUTO" else "${config.videoFps.targetFps}p",
-                        highlighted = config.videoFps != VideoFpsOption.AUTO,
-                        enabled = !cameraState.isRecording,
-                        rotationDeg = animatedIconRotation,
-                        onClick = onCycleVideoFps
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xFF141820))
-                        .clickable(onClick = onCycleMapType)
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Layers,
-                        contentDescription = "Map Layer",
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier
-                            .size(13.dp)
-                            .rotate(animatedIconRotation)
-                    )
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(
-                        text = shortMapTypeLabel(config.mapType),
-                        color = Color.White,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                MinimalIconButton(
-                    onClick = onOpenSettings,
-                    rotationDeg = animatedIconRotation
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Settings,
-                        contentDescription = "Settings",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp)
-                    )
                 }
             }
 
@@ -733,15 +772,16 @@ fun CameraScreen(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
             )
 
-            // Bottom Minimal Apple-style Dock
+            // Bottom Apple iOS 26 Liquid Glass Dock
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .padding(top = 6.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(top = 8.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (cameraState.lensFacing == CameraSelector.LENS_FACING_BACK) {
@@ -763,23 +803,12 @@ fun CameraScreen(
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AppleModeText(
-                        label = "PHOTO",
-                        selected = cameraState.captureMode == CaptureMode.PHOTO,
-                        enabled = !cameraState.isRecording,
-                        onClick = { cameraController.setCaptureMode(CaptureMode.PHOTO) }
-                    )
-                    AppleModeText(
-                        label = "VIDEO",
-                        selected = cameraState.captureMode == CaptureMode.VIDEO,
-                        enabled = !cameraState.isRecording,
-                        onClick = { cameraController.setCaptureMode(CaptureMode.VIDEO) }
-                    )
-                }
+                LiquidModeSwitcher(
+                    captureMode = cameraState.captureMode,
+                    enabled = !cameraState.isRecording,
+                    vertical = false,
+                    onSelectMode = { cameraController.setCaptureMode(it) }
+                )
 
                 Row(
                     modifier = Modifier
@@ -829,7 +858,7 @@ fun CameraScreen(
 }
 
 /**
- * Apple-minimal HUD pill button used for HDR, Aspect Ratio, and Video FPS toggles.
+ * Liquid Glass pill control toggle for HDR, Aspect Ratio, and Video FPS.
  */
 @Composable
 private fun HudControlPill(
@@ -837,30 +866,79 @@ private fun HudControlPill(
     highlighted: Boolean,
     enabled: Boolean,
     rotationDeg: Float,
+    compactInner: Boolean = false,
     onClick: () -> Unit
 ) {
+    val pillModifier = if (compactInner) {
+        if (highlighted) {
+            Modifier.liquidGlass(shape = RoundedCornerShape(99.dp), highlighted = true)
+        } else {
+            Modifier.clip(RoundedCornerShape(99.dp))
+        }
+    } else {
+        Modifier.liquidGlass(shape = RoundedCornerShape(99.dp), highlighted = highlighted)
+    }
+
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(if (highlighted) AppleAmber.copy(alpha = 0.22f) else Color(0xFF141820))
-            .border(
-                width = 0.85.dp,
-                color = if (highlighted) AppleAmber else Color(0x33FFFFFF),
-                shape = RoundedCornerShape(99.dp)
-            )
+        modifier = pillModifier
             .clickable(enabled = enabled, onClick = onClick)
             .rotate(rotationDeg)
-            .padding(horizontal = 8.dp, vertical = 4.5.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (highlighted) AppleAmber else Color(0xFFE2E8F0),
+            color = if (highlighted) AppleAmber else Color(0xFFF1F5F9),
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun GlassIconClusterItem(
+    onClick: () -> Unit,
+    highlighted: Boolean = false,
+    rotationDeg: Float = 0f,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .then(
+                if (highlighted) {
+                    Modifier.liquidGlass(shape = CircleShape, highlighted = true)
+                } else {
+                    Modifier.clip(CircleShape)
+                }
+            )
+            .clickable(onClick = onClick)
+            .rotate(rotationDeg),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun GlassVerticalDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(14.dp)
+            .background(Color(0x2BFFFFFF))
+    )
+}
+
+@Composable
+private fun GlassHorizontalDivider() {
+    Box(
+        modifier = Modifier
+            .width(20.dp)
+            .height(1.dp)
+            .background(Color(0x2BFFFFFF))
+    )
 }
 
 /**
@@ -949,8 +1027,7 @@ private fun FocusAndExposureOverlay(
                 .offset { IntOffset(sliderLeft.roundToInt(), sliderTop.roundToInt()) }
                 .width(sliderHitWidthDp)
                 .height(sliderHeightDp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x66090C10))
+                .liquidGlass(shape = RoundedCornerShape(99.dp), surfaceAlphaScale = 1.15f)
                 .pointerInput(tapOffset) {
                     detectVerticalDragGestures { change, dragAmount ->
                         change.consume()
@@ -1022,58 +1099,17 @@ private fun FocusAndExposureOverlay(
 }
 
 @Composable
-private fun CompactGpsPill(
-    snapshot: LocationSnapshot,
-    activeLensLabel: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(Color(0x9910151F))
-            .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(99.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(if (snapshot.hasCoordinates) Color(0xFF10B981) else Color(0xFFF59E0B))
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = buildString {
-                if (snapshot.hasCoordinates) {
-                    append(snapshot.accuracyMeters?.let { "±${it.roundToInt()}m" } ?: "GPS")
-                } else {
-                    append("GPS…")
-                }
-                if (activeLensLabel.isNotBlank()) {
-                    append(" • ")
-                    append(activeLensLabel)
-                }
-            },
-            color = Color.White,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
 private fun RecordingBadge(durationSec: Long, modifier: Modifier = Modifier) {
     val mins = durationSec / 60
     val secs = durationSec % 60
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(99.dp))
-            .background(Color(0xD9DC2626))
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .liquidGlass(
+                shape = RoundedCornerShape(99.dp),
+                tintColor = Color(0xFFDC2626),
+                surfaceAlphaScale = 1.55f
+            )
+            .padding(horizontal = 12.dp, vertical = 4.5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -1094,7 +1130,7 @@ private fun RecordingBadge(durationSec: Long, modifier: Modifier = Modifier) {
 }
 
 /**
- * Apple-inspired Horizontal Lens Dots + Precision Logarithmic Zoom Slider (Portrait).
+ * Apple iOS 26 Liquid Glass Horizontal Lens Dots + Precision Logarithmic Zoom Slider (Portrait).
  */
 @Composable
 private fun AppleHorizontalZoomStrip(
@@ -1126,26 +1162,23 @@ private fun AppleHorizontalZoomStrip(
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Text(
-                    text = "${CameraLensClassifier.formatZoomLabel(effZoom)}  •  ${cameraState.activeLensLabel}",
-                    color = AppleAmber,
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xB8141820))
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                )
+                LiquidGlassPill {
+                    Text(
+                        text = "${CameraLensClassifier.formatZoomLabel(effZoom)}  •  ${cameraState.activeLensLabel}",
+                        color = AppleAmber,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.5.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .width(240.dp)
-                        .height(26.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xCC141820))
-                        .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(99.dp))
+                        .width(244.dp)
+                        .height(28.dp)
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures { change, dragAmount ->
                                 change.consume()
@@ -1160,19 +1193,18 @@ private fun AppleHorizontalZoomStrip(
             }
         }
 
-        // Minimal circular lens stops (drag sideways directly on strip to smoothly zoom!)
+        // Floating Liquid Glass lens selector capsule (drag sideways directly on strip to zoom!)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(99.dp))
-                .background(Color(0x99141820))
+                .liquidGlass(shape = RoundedCornerShape(99.dp))
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
                         latestOnDrag(dragAmount, 220f * density)
                     }
                 }
-                .padding(horizontal = 5.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LensStopDots(
@@ -1185,7 +1217,7 @@ private fun AppleHorizontalZoomStrip(
 }
 
 /**
- * Apple-inspired Vertical Lens Dots + Precision Logarithmic Zoom Slider (Landscape right edge).
+ * Apple iOS 26 Liquid Glass Vertical Lens Dots + Precision Logarithmic Zoom Slider (Landscape right edge).
  */
 @Composable
 private fun AppleVerticalZoomRail(
@@ -1218,24 +1250,21 @@ private fun AppleVerticalZoomRail(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = CameraLensClassifier.formatZoomLabel(effZoom),
-                    color = AppleAmber,
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xCC141820))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                LiquidGlassPill {
+                    Text(
+                        text = CameraLensClassifier.formatZoomLabel(effZoom),
+                        color = AppleAmber,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .width(26.dp)
-                        .height(170.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(Color(0xCC141820))
-                        .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(99.dp))
+                        .width(28.dp)
+                        .height(172.dp)
+                        .liquidGlass(shape = RoundedCornerShape(99.dp))
                         .pointerInput(Unit) {
                             detectVerticalDragGestures { change, dragAmount ->
                                 change.consume()
@@ -1252,8 +1281,7 @@ private fun AppleVerticalZoomRail(
 
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(99.dp))
-                .background(Color(0x99141820))
+                .liquidGlass(shape = RoundedCornerShape(99.dp))
                 .pointerInput(Unit) {
                     detectVerticalDragGestures { change, dragAmount ->
                         change.consume()
@@ -1261,10 +1289,10 @@ private fun AppleVerticalZoomRail(
                     }
                 }
                 .padding(horizontal = 4.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Reversed vertically so higher zoom (2.5x) sits at top and wide (0.7x) at bottom
+            // Reversed vertically so higher zoom (3x) sits at top and wide (0.7x) at bottom
             LensStopDots(
                 cameraState = cameraState,
                 reversed = true,
@@ -1316,6 +1344,7 @@ private fun LensStopDots(
 
     stops.forEachIndexed { index, (lens, stopZoom) ->
         val isSelected = index == selectedStopIndex
+        val dotSize by animateDpAsState(if (isSelected) 32.dp else 26.dp, label = "lensDotSize")
 
         val label = if (isSelected) {
             CameraLensClassifier.formatZoomLabel(effZoom)
@@ -1325,13 +1354,13 @@ private fun LensStopDots(
 
         Box(
             modifier = Modifier
-                .size(if (isSelected) 34.dp else 28.dp)
-                .clip(CircleShape)
-                .background(if (isSelected) Color(0xCC262B36) else Color.Transparent)
-                .border(
-                    width = if (isSelected) 1.dp else 0.dp,
-                    color = if (isSelected) AppleAmber else Color.Transparent,
-                    shape = CircleShape
+                .size(dotSize)
+                .then(
+                    if (isSelected) {
+                        Modifier.liquidGlass(shape = CircleShape, highlighted = true, borderWidth = 1.dp)
+                    } else {
+                        Modifier.clip(CircleShape)
+                    }
                 )
                 .clickable(enabled = !cameraState.isRecording || (lens?.isVirtualZoomStop ?: true)) {
                     if (lens != null) onSelectLens(lens) else onZoomTo(stopZoom)
@@ -1340,8 +1369,8 @@ private fun LensStopDots(
         ) {
             Text(
                 text = label,
-                color = if (isSelected) AppleAmber else Color.White,
-                fontSize = if (isSelected) 10.5.sp else 9.5.sp,
+                color = if (isSelected) AppleAmber else Color(0xFFE2E8F0),
+                fontSize = if (isSelected) 10.sp else 9.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -1404,40 +1433,75 @@ private fun ZoomTickRuler(
     }
 }
 
+/**
+ * Signature iOS 26 Liquid Glass Mode Switcher Capsule (`PHOTO` / `VIDEO`) with glowing inner pill.
+ */
 @Composable
-private fun MinimalIconButton(
-    onClick: () -> Unit,
-    rotationDeg: Float = 0f,
-    content: @Composable () -> Unit
-) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier
-            .size(36.dp)
-            .rotate(rotationDeg)
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun AppleModeText(
-    label: String,
-    selected: Boolean,
+private fun LiquidModeSwitcher(
+    captureMode: CaptureMode,
     enabled: Boolean,
-    onClick: () -> Unit
+    vertical: Boolean,
+    onSelectMode: (CaptureMode) -> Unit
 ) {
-    Text(
-        text = label,
-        color = if (selected) AppleAmber else Color(0xAAFFFFFF),
-        fontSize = 12.sp,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        letterSpacing = 0.8.sp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    )
+    val content: @Composable () -> Unit = {
+        CaptureMode.entries.forEach { mode ->
+            val selected = captureMode == mode
+            val textColor by animateColorAsState(
+                targetValue = if (selected) AppleAmber else Color(0xCCF1F5F9),
+                label = "modeTextColor"
+            )
+            val pillMod = if (selected) {
+                Modifier.liquidGlass(
+                    shape = RoundedCornerShape(99.dp),
+                    highlighted = true,
+                    borderWidth = 0.85.dp
+                )
+            } else {
+                Modifier.clip(RoundedCornerShape(99.dp))
+            }
+
+            Box(
+                modifier = pillMod
+                    .clickable(
+                        enabled = enabled,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelectMode(mode) }
+                    .padding(horizontal = if (vertical) 10.dp else 16.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (mode == CaptureMode.PHOTO) "PHOTO" else "VIDEO",
+                    color = textColor,
+                    fontSize = if (vertical) 10.5.sp else 11.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp
+                )
+            }
+        }
+    }
+
+    if (vertical) {
+        Column(
+            modifier = Modifier
+                .liquidGlass(shape = RoundedCornerShape(22.dp))
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            content()
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .liquidGlass(shape = RoundedCornerShape(99.dp))
+                .padding(horizontal = 4.dp, vertical = 3.5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable
@@ -1450,10 +1514,8 @@ private fun GalleryThumbButton(
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1C2028))
-            .border(1.2.dp, Color(0x55FFFFFF), RoundedCornerShape(10.dp))
+            .size(46.dp)
+            .liquidGlass(shape = RoundedCornerShape(13.dp), borderWidth = 1.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .rotate(iconRotation),
         contentAlignment = Alignment.Center
@@ -1482,11 +1544,27 @@ private fun ShutterButton(
     onCapturePhoto: () -> Unit,
     onToggleVideo: () -> Unit
 ) {
+    val discSize by animateDpAsState(
+        targetValue = when {
+            cameraState.isRecording -> 24.dp
+            else -> 54.dp
+        },
+        label = "shutterDiscSize"
+    )
+    val discRadius by animateDpAsState(
+        targetValue = if (cameraState.isRecording) 6.dp else 27.dp,
+        label = "shutterDiscRadius"
+    )
+
     Box(
         modifier = Modifier
-            .size(68.dp)
-            .clip(CircleShape)
-            .border(3.dp, Color.White, CircleShape)
+            .size(74.dp)
+            .liquidGlass(
+                shape = CircleShape,
+                tintColor = if (cameraState.isRecording) Color(0xFFEF4444) else null,
+                surfaceAlphaScale = 0.85f,
+                borderWidth = 1.1.dp
+            )
             .clickable(enabled = !cameraState.isCapturingPhoto) {
                 if (cameraState.captureMode == CaptureMode.PHOTO) {
                     onCapturePhoto()
@@ -1496,36 +1574,30 @@ private fun ShutterButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        when {
-            cameraState.isCapturingPhoto -> {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .border(2.6.dp, Color.White, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (cameraState.isCapturingPhoto) {
                 CircularProgressIndicator(
                     color = AppleAmber,
-                    modifier = Modifier.size(30.dp),
+                    modifier = Modifier.size(28.dp),
                     strokeWidth = 3.dp
                 )
-            }
-            cameraState.captureMode == CaptureMode.PHOTO -> {
+            } else {
+                val innerColor = if (cameraState.captureMode == CaptureMode.PHOTO) {
+                    Color.White
+                } else {
+                    Color(0xFFEF4444)
+                }
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                )
-            }
-            cameraState.isRecording -> {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xFFEF4444))
-                )
-            }
-            else -> {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFEF4444))
+                        .size(discSize)
+                        .clip(RoundedCornerShape(discRadius))
+                        .background(innerColor)
                 )
             }
         }
@@ -1538,14 +1610,12 @@ private fun FlipLensButton(
     iconRotation: Float,
     onClick: () -> Unit
 ) {
-    Box(
+    LiquidGlassCircleButton(
+        enabled = enabled,
+        onClick = onClick,
         modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF1C2028))
-            .clickable(enabled = enabled, onClick = onClick)
-            .rotate(iconRotation),
-        contentAlignment = Alignment.Center
+            .size(46.dp)
+            .rotate(iconRotation)
     ) {
         Icon(
             imageVector = Icons.Rounded.Cameraswitch,

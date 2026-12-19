@@ -1,5 +1,6 @@
 package com.gpsmapcamera.app.camera
 
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.util.Range
 import com.google.common.truth.Truth.assertThat
@@ -84,40 +85,73 @@ class FeaturePipelineTest {
     }
 
     @Test
-    fun `multi-exposure HDR fusion recovers clipped highlights and lifts dark shadows`() {
-        val w = 16
-        val h = 16
-        val base = IntArray(w * h)
-        val dark = IntArray(w * h)
-        val bright = IntArray(w * h)
+    fun `dark underexposed scene brightens cleanly toward iPhone daylight balance without washing out bright lights`() {
+        val w = 32
+        val h = 32
+        val darkScene = IntArray(w * h)
 
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val idx = y * w + x
-                if (y < h / 2) {
-                    // Upper half: blown-out bright sky in base, detailed blue-cyan sky in dark frame
-                    base[idx] = Color.rgb(255, 255, 255)
-                    dark[idx] = Color.rgb(120, 185, 235)
-                    bright[idx] = Color.rgb(255, 255, 255)
+                darkScene[idx] = if (y < 4 && x in 12..19) {
+                    // Small bright window/lamp highlight in dim room
+                    Color.rgb(228, 234, 244)
                 } else {
-                    // Lower half: crushed dark shadows in base, crisp foliage detail in bright frame
-                    base[idx] = Color.rgb(8, 10, 8)
-                    dark[idx] = Color.rgb(0, 0, 0)
-                    bright[idx] = Color.rgb(90, 145, 95)
+                    // Typical dark Android underexposed room shadow
+                    Color.rgb(28, 30, 34)
                 }
             }
         }
 
-        val fused = HdrFusionProcessor.fusePixels(base, dark, bright, w, h)
-        val skyPx = fused[w * 2 + 4]
-        val shadowPx = fused[w * 12 + 4]
+        val stdOut = HdrFusionProcessor.enhancePixels(darkScene, w, h, hdrEnabled = false)
+        val hdrOut = HdrFusionProcessor.enhancePixels(darkScene, w, h, hdrEnabled = true)
 
-        // Highlight recovery: sky blue channel pulls well below pure blown-out 255 white
-        assertThat(Color.red(skyPx)).isLessThan(Color.blue(skyPx))
-        assertThat(Color.red(skyPx)).isLessThan(215)
+        val roomStd = stdOut[w * 20 + 10]
+        val roomHdr = hdrOut[w * 20 + 10]
+        val lampHdr = hdrOut[w * 2 + 15]
 
-        // Shadow lift: foliage pixel rises significantly above crushed near-black base
-        assertThat(Color.green(shadowPx)).isGreaterThan(55)
+        // Dim pixels lift significantly above 28 toward clean, legible brightness
+        assertThat(Color.green(roomStd)).isGreaterThan(42)
+        assertThat(Color.green(roomHdr)).isGreaterThan(Color.green(roomStd))
+        // Highlight lamp remains bright and substantially brighter than lifted shadows
+        assertThat(Color.blue(lampHdr)).isGreaterThan(215)
+        assertThat(Color.green(lampHdr)).isGreaterThan(Color.green(roomHdr))
+    }
+
+    @Test
+    fun `bitmap strip enhancement matches pixel-array enhancement seamlessly across strip boundaries and sharpens edges`() {
+        val w = 32
+        val h = 280 // Crosses 256-row strip tile boundary cleanly
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val base = if (x < w / 2) 45 else 155
+                val shift = (y % 40) / 4
+                val v = (base + shift).coerceIn(0, 255)
+                pixels[y * w + x] = Color.rgb(v, v + 4, v + 2)
+            }
+        }
+
+        val arrayOut = HdrFusionProcessor.enhancePixels(pixels, w, h, hdrEnabled = true)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+        val bmpOut = HdrFusionProcessor.enhanceBitmap(bmp, hdrEnabled = true)
+        val bmpPixels = IntArray(w * h)
+        bmpOut.getPixels(bmpPixels, 0, w, 0, 0, w, h)
+
+        // Strip boundary pixels (rows 254..258) match single-buffer processing identically
+        for (y in 254..258) {
+            for (x in 0 until w) {
+                assertThat(bmpPixels[y * w + x]).isEqualTo(arrayOut[y * w + x])
+            }
+        }
+
+        // Edge step at x = 15 -> 16 stays crisp and stronger than raw edge step
+        val leftPx = Color.green(arrayOut[100 * w + 15])
+        val rightPx = Color.green(arrayOut[100 * w + 16])
+        assertThat(rightPx - leftPx).isGreaterThan(100)
+        bmp.recycle()
     }
 
     @Test

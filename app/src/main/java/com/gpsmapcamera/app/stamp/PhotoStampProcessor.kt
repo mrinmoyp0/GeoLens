@@ -33,8 +33,8 @@ data class CapturedMediaResult(
 
 /**
  * Decodes CameraX JPEG frames, applies upright EXIF orientation and target aspect crop,
- * optionally runs computational HDR fusion across exposure brackets, burns the bottom
- * GPS Map card via [StampCardRenderer], writes EXIF GPS metadata, and saves to MediaStore.
+ * runs fast single-shot iPhone-style light balance and Smart HDR enhancement via [HdrFusionProcessor],
+ * burns the bottom GPS Map card via [StampCardRenderer], writes EXIF GPS metadata, and saves to MediaStore.
  */
 object PhotoStampProcessor {
 
@@ -46,7 +46,7 @@ object PhotoStampProcessor {
         config: StampConfig,
         mirrorHorizontally: Boolean = false,
         targetAspectRatio: Float? = null
-    ): Result<CapturedMediaResult> = withContext(Dispatchers.IO) {
+    ): Result<CapturedMediaResult> = withContext(Dispatchers.Default) {
         var uprightBitmap: Bitmap? = null
         var stampedBitmap: Bitmap? = null
         var tempFile: File? = null
@@ -60,99 +60,19 @@ object PhotoStampProcessor {
                 rawUpright.recycle()
                 uprightBitmap = null
             }
-            stampedBitmap = cropped
 
-            val canvas = Canvas(cropped)
+            // Instant iPhone-style computational light balance, highlight/shadow recovery & clarity
+            val enhanced = HdrFusionProcessor.enhanceBitmap(cropped, hdrEnabled = config.hdrEnabled)
+            if (enhanced !== cropped) {
+                cropped.recycle()
+            }
+            stampedBitmap = enhanced
+
+            val canvas = Canvas(enhanced)
             StampCardRenderer.drawBottomStamp(
                 canvas = canvas,
-                frameWidth = cropped.width,
-                frameHeight = cropped.height,
-                snapshot = snapshot,
-                mapBitmap = mapBitmap,
-                config = config
-            )
-
-            val displayName = "GEOLENS_IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(snapshot.timestampMillis))}.jpg"
-            tempFile = File.createTempFile("gps_stamp_", ".jpg", context.cacheDir)
-            FileOutputStream(tempFile).use { fos ->
-                cropped.compress(Bitmap.CompressFormat.JPEG, 95, fos)
-            }
-
-            ExifMetadataWriter.writeToJpeg(tempFile, snapshot)
-
-            val uri = insertIntoMediaStore(context, tempFile, displayName, snapshot.timestampMillis)
-                ?: return@withContext Result.failure(IllegalStateException("MediaStore insert failed"))
-
-            Result.success(CapturedMediaResult(uri = uri, displayName = displayName, isVideo = false))
-        } catch (t: Throwable) {
-            Result.failure(t)
-        } finally {
-            imageProxy.close()
-            uprightBitmap?.recycle()
-            stampedBitmap?.recycle()
-            tempFile?.delete()
-        }
-    }
-
-    suspend fun processAndSaveHdr(
-        context: Context,
-        baseImage: ImageProxy,
-        darkImage: ImageProxy?,
-        brightImage: ImageProxy?,
-        snapshot: LocationSnapshot,
-        mapBitmap: Bitmap?,
-        config: StampConfig,
-        mirrorHorizontally: Boolean = false,
-        targetAspectRatio: Float? = null
-    ): Result<CapturedMediaResult> = withContext(Dispatchers.Default) {
-        var baseBmp: Bitmap? = null
-        var darkBmp: Bitmap? = null
-        var brightBmp: Bitmap? = null
-        var fusedBmp: Bitmap? = null
-        var finalBmp: Bitmap? = null
-        var tempFile: File? = null
-        try {
-            // Cap HDR working resolution (~2400px long edge) for responsive, OOM-safe 3-frame fusion
-            baseBmp = decodeUprightBitmap(baseImage, mirrorHorizontally, maxLongEdgePx = 2400)
-                ?: return@withContext Result.failure(IllegalStateException("Failed to decode HDR base JPEG"))
-
-            darkBmp = darkImage?.let { img ->
-                decodeUprightBitmap(img, mirrorHorizontally, maxLongEdgePx = 2400)?.let { d ->
-                    if (d.width != baseBmp.width || d.height != baseBmp.height) {
-                        Bitmap.createScaledBitmap(d, baseBmp.width, baseBmp.height, true).also {
-                            if (it !== d) d.recycle()
-                        }
-                    } else d
-                }
-            }
-
-            brightBmp = brightImage?.let { img ->
-                decodeUprightBitmap(img, mirrorHorizontally, maxLongEdgePx = 2400)?.let { b ->
-                    if (b.width != baseBmp.width || b.height != baseBmp.height) {
-                        Bitmap.createScaledBitmap(b, baseBmp.width, baseBmp.height, true).also {
-                            if (it !== b) b.recycle()
-                        }
-                    } else b
-                }
-            }
-
-            fusedBmp = HdrFusionProcessor.fuseBitmaps(baseBmp, darkBmp, brightBmp)
-            baseBmp.recycle(); baseBmp = null
-            darkBmp?.recycle(); darkBmp = null
-            brightBmp?.recycle(); brightBmp = null
-
-            val cropped = cropToAspectRatioIfNeeded(fusedBmp, targetAspectRatio)
-            if (cropped !== fusedBmp) {
-                fusedBmp.recycle()
-                fusedBmp = null
-            }
-            finalBmp = cropped
-
-            val canvas = Canvas(cropped)
-            StampCardRenderer.drawBottomStamp(
-                canvas = canvas,
-                frameWidth = cropped.width,
-                frameHeight = cropped.height,
+                frameWidth = enhanced.width,
+                frameHeight = enhanced.height,
                 snapshot = snapshot,
                 mapBitmap = mapBitmap,
                 config = config
@@ -160,10 +80,10 @@ object PhotoStampProcessor {
 
             withContext(Dispatchers.IO) {
                 val displayName = "GEOLENS_IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(snapshot.timestampMillis))}.jpg"
-                val outFile = File.createTempFile("gps_hdr_", ".jpg", context.cacheDir)
+                val outFile = File.createTempFile("gps_stamp_", ".jpg", context.cacheDir)
                 tempFile = outFile
                 FileOutputStream(outFile).use { fos ->
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                    enhanced.compress(Bitmap.CompressFormat.JPEG, 95, fos)
                 }
 
                 ExifMetadataWriter.writeToJpeg(outFile, snapshot)
@@ -176,14 +96,9 @@ object PhotoStampProcessor {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            runCatching { baseImage.close() }
-            runCatching { darkImage?.close() }
-            runCatching { brightImage?.close() }
-            baseBmp?.recycle()
-            darkBmp?.recycle()
-            brightBmp?.recycle()
-            fusedBmp?.recycle()
-            finalBmp?.recycle()
+            runCatching { imageProxy.close() }
+            uprightBitmap?.recycle()
+            stampedBitmap?.recycle()
             tempFile?.delete()
         }
     }
