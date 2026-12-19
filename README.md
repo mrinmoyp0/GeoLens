@@ -6,12 +6,18 @@
 
 ## Download APK
 
-> **Latest Release (`v1.5.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.5.1`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.5.0`
+### What's New in `v1.5.1`
+- **Highlight-Safe Mixed-Lighting Tone Mapping (`HdrFusionProcessor`):** Prevents blown-out screens, lamps, and bright backdrops by capping global exposure gain in bright mixed scenes, tapering highlight lift smoothly, protecting local bright regions, and guarding peak RGB channel headroom.
+- **Warm True-to-Scene Color Balance:** Preserves the camera's calibrated white balance instead of applying gray-world blue shifts over warm indoor lighting.
+- **Anchored Deep Blacks & Cleaner Dim Shadows:** Keeps black hardware and deep shadows rich instead of lifted grey, applies gentle edge-preserving 4-neighbor smoothing on flat dim shadow walls to reduce grain amplification, and gates 8-neighbor sharpening to midtones.
+- **Unchanged Fast Capture & UI:** Retains `v1.5.0` Zero-Shutter-Lag shutter speed, background JPEG `97` post-processing, flowing Liquid Glass animations, viewfinder aspect ratios (`3:4`, `9:16`, `1:1`, `Full`), and camera controls.
+
+### Previously in `v1.5.0`
 - **Instant Zero-Lag Shutter + Background Post-Processing & Clarity:** Enabled hardware CameraX Zero-Shutter-Lag (`CAPTURE_MODE_ZERO_SHUTTER_LAG` with `setJpegQuality(97)`) and decoupled shutter snap from image processing (`PhotoStampProcessor.processAndSaveBytes`), freeing the camera immediately with an instant shutter blink while queued background optimization runs 8-neighbor isotropic sharpening, mid-band clarity lift, and iPhone-style light correction (`HdrFusionProcessor`) at JPEG quality `97`.
 - **Flowing "Like Water" Liquid Glass Animations Across the Entire UI:** Added continuous specular Liquid Glass color/rim morphing (`highlightAmount` interpolation), press droplet compression (`liquidPressClickable`), mercury-like sliding & stretching capsules in `LiquidModeSwitcher` (`PHOTO` ↔ `VIDEO`) and `LensStopDots` (`0.7x` ↔ `1x` ↔ `3x`), spring-gliding viewfinder aspect resizing, bouncy zoom ruler expansion, animated top HUD pills (`AnimatedContent`), fluid focus/EV sun springs, and smooth screen route transitions.
 - **Preserves all `v1.4.2` framing & clean HUD layout:** Full-width `9:16` / `Full` / `Video`, clipped `TextureView` switching across `3:4`, `9:16`, `1:1`, `Full`, and clean top bar with no `±` accuracy pill.

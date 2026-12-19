@@ -199,4 +199,65 @@ class FeaturePipelineTest {
         assertThat(f11.heightDp).isWithin(0.1f).of(phoneW)
         assertThat(f11.isFullWidthOverlayMode).isFalse()
     }
+
+    @Test
+    fun `mixed dim room and bright monitor scene protects highlights preserves warm wall keeps black bezel and smooths shadow noise`() {
+        val w = 32
+        val h = 32
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                pixels[y * w + x] = when {
+                    y < 12 -> {
+                        if ((x + y) % 2 == 0) {
+                            android.graphics.Color.rgb(56, 52, 34)
+                        } else {
+                            android.graphics.Color.rgb(64, 60, 40)
+                        }
+                    }
+                    y < 14 -> android.graphics.Color.rgb(10, 10, 10)
+                    else -> android.graphics.Color.rgb(218, 210, 206)
+                }
+            }
+        }
+
+        val outStd = com.gpsmapcamera.app.stamp.HdrFusionProcessor.enhancePixels(
+            pixels,
+            w,
+            h,
+            hdrEnabled = false,
+        )
+        val outHdr = com.gpsmapcamera.app.stamp.HdrFusionProcessor.enhancePixels(
+            pixels,
+            w,
+            h,
+            hdrEnabled = true,
+        )
+
+        val monitorStd = outStd[22 * w + 16]
+        val monitorHdr = outHdr[22 * w + 16]
+        assertThat(android.graphics.Color.red(monitorStd)).isLessThan(250)
+        assertThat(android.graphics.Color.green(monitorStd)).isLessThan(250)
+        assertThat(android.graphics.Color.blue(monitorStd)).isLessThan(250)
+        assertThat(android.graphics.Color.red(monitorHdr)).isLessThan(250)
+        assertThat(android.graphics.Color.green(monitorHdr)).isLessThan(250)
+        assertThat(android.graphics.Color.blue(monitorHdr)).isLessThan(250)
+
+        val wallHdr = outHdr[5 * w + 16]
+        assertThat(android.graphics.Color.red(wallHdr)).isGreaterThan(android.graphics.Color.blue(wallHdr) + 8)
+
+        val bezelHdr = outHdr[13 * w + 16]
+        assertThat(android.graphics.Color.green(bezelHdr)).isAtMost(14)
+
+        var sumDiff = 0
+        var count = 0
+        for (x in 6 until 24) {
+            val g0 = android.graphics.Color.green(outHdr[5 * w + x])
+            val g1 = android.graphics.Color.green(outHdr[5 * w + x + 1])
+            sumDiff += kotlin.math.abs(g1 - g0)
+            count++
+        }
+        val avgDiff = sumDiff.toFloat() / count
+        assertThat(avgDiff).isLessThan(6.5f)
+    }
 }
