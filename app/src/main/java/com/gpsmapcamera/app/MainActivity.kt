@@ -5,6 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,69 +95,78 @@ class MainActivity : ComponentActivity() {
                     route = AppRoute.CAMERA
                 }
 
-                when (route) {
-                    AppRoute.CAMERA -> {
-                        CameraScreen(
-                            cameraController = cameraController,
-                            cameraState = cameraState,
-                            snapshot = snapshot,
-                            mapBitmap = mapBitmap,
-                            config = config,
-                            lastCaptured = lastCaptured,
-                            onPermissionsGranted = { locationEngine.start() },
-                            onRefreshLocation = { locationEngine.forceRefresh() },
-                            onCycleMapType = {
-                                val all = MapTypeOption.entries
-                                val next = all[(all.indexOf(config.mapType) + 1) % all.size]
-                                prefsRepo.update { it.copy(mapType = next) }
-                            },
-                            onCycleAspectRatio = {
-                                val all = AspectRatioOption.entries
-                                val next = all[(all.indexOf(config.aspectRatio) + 1) % all.size]
-                                prefsRepo.update { it.copy(aspectRatio = next) }
-                            },
-                            onCycleVideoFps = {
-                                val all = VideoFpsOption.entries
-                                val next = all[(all.indexOf(config.videoFps) + 1) % all.size]
-                                prefsRepo.update { it.copy(videoFps = next) }
-                            },
-                            onToggleHdr = {
-                                prefsRepo.update { it.copy(hdrEnabled = !it.hdrEnabled) }
-                            },
-                            onOpenGallery = {
-                                galleryInitialUri = null
-                                route = AppRoute.GALLERY
-                            },
-                            onOpenSettings = { route = AppRoute.SETTINGS },
-                            onMediaCaptured = { result ->
-                                result.onSuccess { saved ->
-                                    lastCaptured = saved
-                                    val label = if (saved.isVideo) "Video saved with GPS stamp" else "Photo saved with GPS stamp"
-                                    Toast.makeText(this@MainActivity, "$label: ${saved.displayName}", Toast.LENGTH_SHORT).show()
-                                }.onFailure { err ->
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Capture failed: ${err.localizedMessage ?: "Unknown error"}",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                AnimatedContent(
+                    targetState = route,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(240)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)))
+                            .togetherWith(fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.97f, animationSpec = tween(200)))
+                    },
+                    label = "routeTransition"
+                ) { activeRoute ->
+                    when (activeRoute) {
+                        AppRoute.CAMERA -> {
+                            CameraScreen(
+                                cameraController = cameraController,
+                                cameraState = cameraState,
+                                snapshot = snapshot,
+                                mapBitmap = mapBitmap,
+                                config = config,
+                                lastCaptured = lastCaptured,
+                                onPermissionsGranted = { locationEngine.start() },
+                                onRefreshLocation = { locationEngine.forceRefresh() },
+                                onCycleMapType = {
+                                    val all = MapTypeOption.entries
+                                    val next = all[(all.indexOf(config.mapType) + 1) % all.size]
+                                    prefsRepo.update { it.copy(mapType = next) }
+                                },
+                                onCycleAspectRatio = {
+                                    val all = AspectRatioOption.entries
+                                    val next = all[(all.indexOf(config.aspectRatio) + 1) % all.size]
+                                    prefsRepo.update { it.copy(aspectRatio = next) }
+                                },
+                                onCycleVideoFps = {
+                                    val all = VideoFpsOption.entries
+                                    val next = all[(all.indexOf(config.videoFps) + 1) % all.size]
+                                    prefsRepo.update { it.copy(videoFps = next) }
+                                },
+                                onToggleHdr = {
+                                    prefsRepo.update { it.copy(hdrEnabled = !it.hdrEnabled) }
+                                },
+                                onOpenGallery = {
+                                    galleryInitialUri = null
+                                    route = AppRoute.GALLERY
+                                },
+                                onOpenSettings = { route = AppRoute.SETTINGS },
+                                onMediaCaptured = { result ->
+                                    result.onSuccess { saved ->
+                                        lastCaptured = saved
+                                        val label = if (saved.isVideo) "Video saved with GPS stamp" else "Photo saved"
+                                        Toast.makeText(this@MainActivity, "$label: ${saved.displayName}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Capture failed: ${err.localizedMessage ?: "Unknown error"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
                                 }
-                            }
-                        )
-                    }
-                    AppRoute.GALLERY -> {
-                        GalleryScreen(
-                            initialSelectedUriString = galleryInitialUri,
-                            onBack = { route = AppRoute.CAMERA }
-                        )
-                    }
-                    AppRoute.SETTINGS -> {
-                        SettingsScreen(
-                            config = config,
-                            snapshot = snapshot,
-                            mapBitmap = mapBitmap,
-                            onUpdateConfig = { prefsRepo.update(it) },
-                            onBack = { route = AppRoute.CAMERA }
-                        )
+                            )
+                        }
+                        AppRoute.GALLERY -> {
+                            GalleryScreen(
+                                initialSelectedUriString = galleryInitialUri,
+                                onBack = { route = AppRoute.CAMERA }
+                            )
+                        }
+                        AppRoute.SETTINGS -> {
+                            SettingsScreen(
+                                config = config,
+                                snapshot = snapshot,
+                                mapBitmap = mapBitmap,
+                                onUpdateConfig = { prefsRepo.update(it) },
+                                onBack = { route = AppRoute.CAMERA }
+                            )
+                        }
                     }
                 }
             }

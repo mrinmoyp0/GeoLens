@@ -27,6 +27,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -65,6 +66,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,6 +93,8 @@ data class CameraUiState(
     val hasFlashUnit: Boolean = false,
     val isRecording: Boolean = false,
     val isCapturingPhoto: Boolean = false,
+    val processingPhotoCount: Int = 0,
+    val captureShutterCount: Long = 0L,
     val recordingDurationSec: Long = 0L,
     val zoomRatio: Float = 1f,
     val effectiveZoomRatio: Float = 1f,
@@ -160,6 +165,7 @@ class NativeCameraController(private val context: Context) {
 
     private var currentDisplayRotation: Int = Surface.ROTATION_0
     private var currentPhysicalRotation: Int = Surface.ROTATION_0
+    private val photoSaveMutex = Mutex()
 
     private val displayManager: DisplayManager? =
         context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -584,27 +590,53 @@ class NativeCameraController(private val context: Context) {
         val isFront = _state.value.lensFacing == CameraSelector.LENS_FACING_FRONT
         val captureStampTime = System.currentTimeMillis()
         val stampedSnapshot = snapshot.copy(timestampMillis = captureStampTime)
+        val mapCopy = mapBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+            runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        }
 
         capture.takePicture(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
+                    val rawJpeg = try {
+                        PhotoStampProcessor.extractJpegBytes(image)
+                    } finally {
+                        runCatching { image.close() }
+                    }
+
+                    // Release shutter lock immediately after hardware frame acquisition so next shot is instant;
+                    // light/clarity post-processing & EXIF saving run asynchronously in background.
+                    _state.value = _state.value.copy(
+                        isCapturingPhoto = false,
+                        processingPhotoCount = _state.value.processingPhotoCount + 1,
+                        captureShutterCount = _state.value.captureShutterCount + 1L
+                    )
+
                     scope.launch {
-                        val result = PhotoStampProcessor.processAndSave(
-                            context = context,
-                            imageProxy = image,
-                            snapshot = stampedSnapshot,
-                            mapBitmap = mapBitmap,
-                            config = config,
-                            mirrorHorizontally = isFront,
-                            targetAspectRatio = targetAspectRatio
-                        )
-                        _state.value = _state.value.copy(isCapturingPhoto = false)
-                        onComplete(result)
+                        try {
+                            val result = photoSaveMutex.withLock {
+                                PhotoStampProcessor.processAndSaveBytes(
+                                    context = context,
+                                    jpegBytes = rawJpeg,
+                                    snapshot = stampedSnapshot,
+                                    mapBitmap = mapCopy,
+                                    config = config,
+                                    mirrorHorizontally = isFront,
+                                    targetAspectRatio = targetAspectRatio
+                                )
+                            }
+                            onComplete(result)
+                        } finally {
+                            mapCopy?.recycle()
+                            _state.value = _state.value.copy(
+                                processingPhotoCount = (_state.value.processingPhotoCount - 1).coerceAtLeast(0)
+                            )
+                        }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    mapCopy?.recycle()
                     _state.value = _state.value.copy(
                         isCapturingPhoto = false,
                         errorMessage = exception.localizedMessage ?: "Capture failed"
@@ -917,6 +949,7 @@ class NativeCameraController(private val context: Context) {
         }
     }
 
+    @OptIn(ExperimentalZeroShutterLag::class)
     private fun bindUseCasesForMode(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
@@ -946,18 +979,40 @@ class NativeCameraController(private val context: Context) {
                 .setResolutionStrategy(strategy)
                 .build()
 
-            val imgBuilder = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setResolutionSelector(photoResSelector)
-                .setTargetRotation(currentPhysicalRotation)
-            val imgCap = imgBuilder.build()
-            imageCaptureUseCase = imgCap
+            val zslSupported = cameraInfo?.let { runCatching { it.isZslSupported }.getOrDefault(false) } == true
+            val preferredCaptureMode = if (zslSupported) {
+                ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+            } else {
+                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            }
 
-            val groupBuilder = UseCaseGroup.Builder()
-                .addUseCase(preview)
-                .addUseCase(imgCap)
-            previewView?.viewPort?.let { groupBuilder.setViewPort(it) }
-            provider.bindToLifecycle(owner, selector, groupBuilder.build()) to null
+            fun bindPhotoCapture(captureModeConst: Int): Camera {
+                val imgCap = ImageCapture.Builder()
+                    .setCaptureMode(captureModeConst)
+                    .setJpegQuality(97)
+                    .setResolutionSelector(photoResSelector)
+                    .setTargetRotation(currentPhysicalRotation)
+                    .build()
+                imageCaptureUseCase = imgCap
+
+                val groupBuilder = UseCaseGroup.Builder()
+                    .addUseCase(preview)
+                    .addUseCase(imgCap)
+                previewView?.viewPort?.let { groupBuilder.setViewPort(it) }
+                return provider.bindToLifecycle(owner, selector, groupBuilder.build())
+            }
+
+            val boundCam = if (zslSupported) {
+                try {
+                    bindPhotoCapture(preferredCaptureMode)
+                } catch (_: Throwable) {
+                    provider.unbindAll()
+                    bindPhotoCapture(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                }
+            } else {
+                bindPhotoCapture(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            }
+            boundCam to null
         } else {
             imageCaptureUseCase = null
             val preferredQuality = when (videoResolutionSetting) {

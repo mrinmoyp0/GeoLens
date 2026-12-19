@@ -1,14 +1,22 @@
 package com.gpsmapcamera.app.ui.components
 
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,11 +26,13 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared Apple iOS 26-inspired Liquid Glass tokens and translucent specular surface helpers.
+ * Shared Apple iOS 26-inspired Liquid Glass tokens, water-like springs, and specular surface helpers.
  */
 object LiquidGlassTokens {
     val AccentGold = Color(0xFFFFD60A)
@@ -32,101 +42,131 @@ object LiquidGlassTokens {
     val GlassBaseMid = Color(0x6E151A23)
     val GlassBaseBottom = Color(0x821D232E)
 
-    val GoldGlassTop = Color(0x4DFFD60A)
-    val GoldGlassMid = Color(0x2EFFD60A)
-    val GoldGlassBottom = Color(0x3DFFB800)
+    val GoldGlassTop = Color(0x52FFD60A)
+    val GoldGlassMid = Color(0x32FFD60A)
+    val GoldGlassBottom = Color(0x42FFB800)
 
     val SpecularBorderLight = Color(0x78FFFFFF)
     val SpecularBorderMid = Color(0x1EFFFFFF)
     val SpecularBorderBottom = Color(0x42FFFFFF)
 
-    val GoldBorderTop = Color(0xD9FFE566)
-    val GoldBorderBottom = Color(0x7AFFB800)
+    val GoldBorderTop = Color(0xE6FFE566)
+    val GoldBorderMid = Color(0x66FFD60A)
+    val GoldBorderBottom = Color(0x85FFB800)
 
     val CardGlassTop = Color(0x9E19202C)
     val CardGlassBottom = Color(0x8C0E131C)
-    val CardBorderTop = Color(0x52FFFFFF)
-    val CardBorderBottom = Color(0x1CFFFFFF)
+
+    fun <T> flowSpring(): AnimationSpec<T> = spring(
+        dampingRatio = 0.70f,
+        stiffness = 340f
+    )
+
+    fun <T> snappyFlowSpring(): AnimationSpec<T> = spring(
+        dampingRatio = 0.76f,
+        stiffness = 440f
+    )
+
+    fun <T> softTween(durationMs: Int = 240): AnimationSpec<T> = tween(
+        durationMillis = durationMs,
+        easing = FastOutSlowInEasing
+    )
 }
 
 /**
- * Applies multi-layered translucent Liquid Glass styling with a soft refraction gradient,
- * upper specular sheen, and directional bright-edge glass rim stroke.
+ * Applies multi-layered translucent Liquid Glass styling with smooth [highlightAmount] (0..1)
+ * morphing, upper specular sheen, and directional bright-edge glass rim stroke.
  */
 fun Modifier.liquidGlass(
     shape: Shape = RoundedCornerShape(99.dp),
     highlighted: Boolean = false,
+    highlightAmount: Float = if (highlighted) 1f else 0f,
     tintColor: Color? = null,
     borderWidth: Dp = 0.9.dp,
     surfaceAlphaScale: Float = 1f
 ): Modifier = composed {
-    val fillBrush = remember(highlighted, tintColor, surfaceAlphaScale) {
-        when {
-            highlighted && tintColor == null -> Brush.verticalGradient(
-                colors = listOf(
-                    LiquidGlassTokens.GoldGlassTop,
-                    LiquidGlassTokens.GoldGlassMid,
-                    LiquidGlassTokens.GoldGlassBottom
-                )
-            )
-            tintColor != null -> Brush.verticalGradient(
-                colors = listOf(
-                    tintColor.copy(alpha = (0.34f * surfaceAlphaScale).coerceIn(0f, 1f)),
-                    tintColor.copy(alpha = (0.18f * surfaceAlphaScale).coerceIn(0f, 1f)),
-                    tintColor.copy(alpha = (0.26f * surfaceAlphaScale).coerceIn(0f, 1f))
-                )
-            )
-            else -> Brush.verticalGradient(
-                colors = listOf(
-                    LiquidGlassTokens.GlassBaseTop.copy(alpha = (0.56f * surfaceAlphaScale).coerceIn(0f, 1f)),
-                    LiquidGlassTokens.GlassBaseMid.copy(alpha = (0.43f * surfaceAlphaScale).coerceIn(0f, 1f)),
-                    LiquidGlassTokens.GlassBaseBottom.copy(alpha = (0.51f * surfaceAlphaScale).coerceIn(0f, 1f))
-                )
-            )
-        }
+    val t = highlightAmount.coerceIn(0f, 1f)
+    val scale = surfaceAlphaScale.coerceAtLeast(0f)
+
+    val baseTop = LiquidGlassTokens.GlassBaseTop.copy(alpha = (0.56f * scale).coerceIn(0f, 1f))
+    val baseMid = LiquidGlassTokens.GlassBaseMid.copy(alpha = (0.43f * scale).coerceIn(0f, 1f))
+    val baseBot = LiquidGlassTokens.GlassBaseBottom.copy(alpha = (0.51f * scale).coerceIn(0f, 1f))
+
+    val fillColors = if (tintColor != null) {
+        val tintTop = tintColor.copy(alpha = (0.34f * scale).coerceIn(0f, 1f))
+        val tintMid = tintColor.copy(alpha = (0.18f * scale).coerceIn(0f, 1f))
+        val tintBot = tintColor.copy(alpha = (0.26f * scale).coerceIn(0f, 1f))
+        listOf(
+            lerp(tintTop, LiquidGlassTokens.GoldGlassTop, t),
+            lerp(tintMid, LiquidGlassTokens.GoldGlassMid, t),
+            lerp(tintBot, LiquidGlassTokens.GoldGlassBottom, t)
+        )
+    } else {
+        listOf(
+            lerp(baseTop, LiquidGlassTokens.GoldGlassTop, t),
+            lerp(baseMid, LiquidGlassTokens.GoldGlassMid, t),
+            lerp(baseBot, LiquidGlassTokens.GoldGlassBottom, t)
+        )
     }
 
-    val strokeBrush = remember(highlighted, tintColor) {
-        when {
-            highlighted && tintColor == null -> Brush.linearGradient(
-                colors = listOf(
-                    LiquidGlassTokens.GoldBorderTop,
-                    Color(0x55FFD60A),
-                    LiquidGlassTokens.GoldBorderBottom
-                )
-            )
-            tintColor != null -> Brush.linearGradient(
-                colors = listOf(
-                    tintColor.copy(alpha = 0.85f),
-                    tintColor.copy(alpha = 0.30f),
-                    tintColor.copy(alpha = 0.55f)
-                )
-            )
-            else -> Brush.linearGradient(
-                colors = listOf(
-                    LiquidGlassTokens.SpecularBorderLight,
-                    LiquidGlassTokens.SpecularBorderMid,
-                    LiquidGlassTokens.SpecularBorderBottom
-                )
-            )
-        }
+    val borderColors = if (tintColor != null) {
+        listOf(
+            lerp(tintColor.copy(alpha = 0.85f), LiquidGlassTokens.GoldBorderTop, t),
+            lerp(tintColor.copy(alpha = 0.30f), LiquidGlassTokens.GoldBorderMid, t),
+            lerp(tintColor.copy(alpha = 0.55f), LiquidGlassTokens.GoldBorderBottom, t)
+        )
+    } else {
+        listOf(
+            lerp(LiquidGlassTokens.SpecularBorderLight, LiquidGlassTokens.GoldBorderTop, t),
+            lerp(LiquidGlassTokens.SpecularBorderMid, LiquidGlassTokens.GoldBorderMid, t),
+            lerp(LiquidGlassTokens.SpecularBorderBottom, LiquidGlassTokens.GoldBorderBottom, t)
+        )
     }
+
+    val sheenTopAlpha = 0.13f + 0.05f * t
 
     this
         .clip(shape)
-        .background(fillBrush)
+        .background(Brush.verticalGradient(colors = fillColors))
         .drawWithContent {
             drawContent()
-            // Upper liquid specular highlight arc/sheen (glass refraction illusion)
             drawRect(
                 brush = Brush.verticalGradient(
-                    0.0f to Color.White.copy(alpha = if (highlighted) 0.16f else 0.13f),
-                    0.42f to Color.White.copy(alpha = 0.03f),
+                    0.0f to Color.White.copy(alpha = sheenTopAlpha),
+                    0.44f to Color.White.copy(alpha = 0.03f),
                     1.0f to Color.Transparent
                 )
             )
         }
-        .border(width = borderWidth, brush = strokeBrush, shape = shape)
+        .border(width = borderWidth, brush = Brush.linearGradient(colors = borderColors), shape = shape)
+}
+
+/**
+ * Adds soft water-droplet scale compression when pressed.
+ */
+fun Modifier.liquidPressClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.92f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 480f),
+        label = "liquidPressScale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
 }
 
 @Composable
@@ -138,25 +178,24 @@ fun LiquidGlassPill(
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val clickMod = if (onClick != null) {
-        Modifier.clickable(
-            enabled = enabled,
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick
-        )
+    val highlightAmount by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = LiquidGlassTokens.flowSpring(),
+        label = "pillHighlight"
+    )
+    val baseMod = modifier.liquidGlass(
+        shape = RoundedCornerShape(99.dp),
+        highlightAmount = highlightAmount,
+        tintColor = tintColor
+    )
+    val interactiveMod = if (onClick != null) {
+        baseMod.liquidPressClickable(enabled = enabled, onClick = onClick)
     } else {
-        Modifier
+        baseMod
     }
 
     Box(
-        modifier = modifier
-            .liquidGlass(
-                shape = RoundedCornerShape(99.dp),
-                highlighted = highlighted,
-                tintColor = tintColor
-            )
-            .then(clickMod),
+        modifier = interactiveMod,
         contentAlignment = Alignment.Center,
         content = content
     )
@@ -170,13 +209,18 @@ fun LiquidGlassCircleButton(
     onClick: () -> Unit,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val highlightAmount by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = LiquidGlassTokens.flowSpring(),
+        label = "circleHighlight"
+    )
     Box(
         modifier = modifier
             .liquidGlass(
                 shape = CircleShape,
-                highlighted = highlighted
+                highlightAmount = highlightAmount
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .liquidPressClickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
         content = content
     )

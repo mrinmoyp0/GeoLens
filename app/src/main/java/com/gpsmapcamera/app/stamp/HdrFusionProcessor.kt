@@ -259,8 +259,8 @@ object HdrFusionProcessor {
         val warmBias = if (rMean <= bMean * 1.16f) 1.022f else 1.0f
 
         // Reduce sharpening noise amplification in very dim/night scenes to preserve clean dark areas
-        val noiseFloor = if (p50 < 0.18f) 9.5f else 4.2f
-        val sharpenAmount = if (hdrEnabled) 0.44f else 0.28f
+        val noiseFloor = if (p50 < 0.18f) 8.5f else 3.8f
+        val sharpenAmount = if (hdrEnabled) 0.56f else 0.36f
         val vibranceAmount = if (hdrEnabled) 0.18f else 0.11f
 
         return SceneProfile(
@@ -326,8 +326,8 @@ object HdrFusionProcessor {
     }
 
     private fun buildContrastCurveLut(hdrEnabled: Boolean): FloatArray {
-        val contrastBlend = if (hdrEnabled) 0.24f else 0.16f
-        val blackLift = if (hdrEnabled) 0.016f else 0.008f
+        val contrastBlend = if (hdrEnabled) 0.28f else 0.20f
+        val blackLift = if (hdrEnabled) 0.007f else 0.003f
         return FloatArray(256) { i ->
             val x = i / 255f
             val lifted = (x + blackLift * (1f - x) * (1f - x)).coerceIn(0f, 1f)
@@ -350,6 +350,7 @@ object HdrFusionProcessor {
         val maxXDenom = (width - 1).coerceAtLeast(1).toFloat()
         val hiThreshold = 0.72f
         val darkPivot = 0.50f
+        val clarityGain = if (profile.sharpenAmount > 0.45f) 0.09f else 0.05f
 
         for (localY in 0 until bandHeight) {
             val imgY = startYInImage + localY
@@ -382,7 +383,10 @@ object HdrFusionProcessor {
                 // Strictly monotonic normalized rational tone curve: slope=gain in shadows, 1/gain in highlights, f(1)=1
                 val rationalLum = ((combinedGain * lumNorm) / (1f + (combinedGain - 1f) * lumNorm))
                     .coerceIn(0f, 1f)
-                val targetLum = sCurveLut[(rationalLum * 255f).roundToInt().coerceIn(0, 255)]
+                val baseTarget = sCurveLut[(rationalLum * 255f).roundToInt().coerceIn(0, 255)]
+                // Mid-band local clarity micro-contrast (weighted around midtones so highlights/blacks never clip)
+                val midWeight = (4f * baseTarget * (1f - baseTarget)).coerceIn(0f, 1f)
+                val targetLum = (baseTarget + (baseTarget - localAmbient) * clarityGain * midWeight).coerceIn(0f, 1f)
 
                 val lumScale = if (lumNorm > 0.004f) {
                     (targetLum / lumNorm).coerceIn(0.65f, 3.2f)
@@ -516,11 +520,14 @@ object HdrFusionProcessor {
         noiseFloor: Float
     ) {
         for (x in 1 until width - 1) {
-            val detail = currLum[x] - (currLum[x - 1] + currLum[x + 1] + prevLum[x] + nextLum[x]) * 0.25f
+            // Isotropic 8-neighbor Gaussian blur kernel keeps diagonals crisp without jagged ringing
+            val blur8 = (currLum[x - 1] + currLum[x + 1] + prevLum[x] + nextLum[x]) * 0.15f +
+                (prevLum[x - 1] + prevLum[x + 1] + nextLum[x - 1] + nextLum[x + 1]) * 0.10f
+            val detail = currLum[x] - blur8
             val absD = abs(detail)
             if (absD > noiseFloor) {
                 val effectiveDetail = (absD - noiseFloor) * (if (detail >= 0f) 1f else -1f)
-                val delta = (effectiveDetail * sharpenAmount).coerceIn(-22f, 22f).roundToInt()
+                val delta = (effectiveDetail * sharpenAmount).coerceIn(-24f, 24f).roundToInt()
                 if (delta != 0) {
                     val idx = dstOffset + x
                     val p = dstRow[idx]

@@ -6,10 +6,10 @@ import android.graphics.Color as AndroidColor
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import com.gpsmapcamera.app.stamp.VideoFpsOption
 import com.gpsmapcamera.app.stamp.VideoResolutionOption
 import com.gpsmapcamera.app.ui.components.LiquidGlassTokens
 import com.gpsmapcamera.app.ui.components.liquidGlass
+import com.gpsmapcamera.app.ui.components.liquidPressClickable
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -388,21 +390,32 @@ private fun ChoicePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val highlightAmount by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = LiquidGlassTokens.flowSpring(),
+        label = "settingsChoiceHighlight"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) LiquidGlassTokens.AccentGold else Color(0xFFE2E8F0),
+        animationSpec = LiquidGlassTokens.softTween(),
+        label = "settingsChoiceText"
+    )
+
     Box(
         modifier = modifier
             .liquidGlass(
                 shape = RoundedCornerShape(99.dp),
-                highlighted = selected,
-                tintColor = if (selected) null else Color(0xFF1E293B),
+                highlightAmount = highlightAmount,
+                tintColor = Color(0xFF1E293B),
                 surfaceAlphaScale = 1.15f
             )
-            .clickable(onClick = onClick)
+            .liquidPressClickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (selected) LiquidGlassTokens.AccentGold else Color(0xFFE2E8F0),
+            color = textColor,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold
         )

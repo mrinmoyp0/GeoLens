@@ -46,12 +46,41 @@ object PhotoStampProcessor {
         config: StampConfig,
         mirrorHorizontally: Boolean = false,
         targetAspectRatio: Float? = null
+    ): Result<CapturedMediaResult> {
+        val jpegBytes = try {
+            extractJpegBytes(imageProxy)
+        } finally {
+            runCatching { imageProxy.close() }
+        }
+        return processAndSaveBytes(
+            context = context,
+            jpegBytes = jpegBytes,
+            snapshot = snapshot,
+            mapBitmap = mapBitmap,
+            config = config,
+            mirrorHorizontally = mirrorHorizontally,
+            targetAspectRatio = targetAspectRatio
+        )
+    }
+
+    /**
+     * Decodes raw JPEG bytes off-thread, applies aspect crop + crisp iPhone-style light/HDR enhancement,
+     * burns the bottom GPS card, preserves high JPEG quality (97), and writes EXIF + MediaStore.
+     */
+    suspend fun processAndSaveBytes(
+        context: Context,
+        jpegBytes: ByteArray,
+        snapshot: LocationSnapshot,
+        mapBitmap: Bitmap?,
+        config: StampConfig,
+        mirrorHorizontally: Boolean = false,
+        targetAspectRatio: Float? = null
     ): Result<CapturedMediaResult> = withContext(Dispatchers.Default) {
         var uprightBitmap: Bitmap? = null
         var stampedBitmap: Bitmap? = null
         var tempFile: File? = null
         try {
-            val rawUpright = decodeUprightBitmap(imageProxy, mirrorHorizontally, maxLongEdgePx = 0)
+            val rawUpright = decodeUprightBitmapFromBytes(jpegBytes, mirrorHorizontally, maxLongEdgePx = 0)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode captured JPEG"))
             uprightBitmap = rawUpright
 
@@ -79,11 +108,11 @@ object PhotoStampProcessor {
             )
 
             withContext(Dispatchers.IO) {
-                val displayName = "GEOLENS_IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(snapshot.timestampMillis))}.jpg"
+                val displayName = "GEOLENS_IMG_${SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(snapshot.timestampMillis))}.jpg"
                 val outFile = File.createTempFile("gps_stamp_", ".jpg", context.cacheDir)
                 tempFile = outFile
                 FileOutputStream(outFile).use { fos ->
-                    enhanced.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                    enhanced.compress(Bitmap.CompressFormat.JPEG, 97, fos)
                 }
 
                 ExifMetadataWriter.writeToJpeg(outFile, snapshot)
@@ -96,21 +125,24 @@ object PhotoStampProcessor {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            runCatching { imageProxy.close() }
             uprightBitmap?.recycle()
             stampedBitmap?.recycle()
             tempFile?.delete()
         }
     }
 
-    private fun decodeUprightBitmap(
-        imageProxy: ImageProxy,
+    fun extractJpegBytes(imageProxy: ImageProxy): ByteArray {
+        val buffer = imageProxy.planes[0].buffer
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        return bytes
+    }
+
+    private fun decodeUprightBitmapFromBytes(
+        jpegBytes: ByteArray,
         mirrorHorizontally: Boolean,
         maxLongEdgePx: Int
     ): Bitmap? {
-        val buffer = imageProxy.planes[0].buffer
-        val jpegBytes = ByteArray(buffer.remaining())
-        buffer.get(jpegBytes)
 
         val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
         val orientation = exif.getAttributeInt(
