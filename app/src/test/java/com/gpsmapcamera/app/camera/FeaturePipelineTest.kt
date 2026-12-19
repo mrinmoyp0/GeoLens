@@ -9,6 +9,7 @@ import com.gpsmapcamera.app.stamp.HdrFusionProcessor
 import com.gpsmapcamera.app.stamp.PhotoStampProcessor
 import com.gpsmapcamera.app.stamp.StampConfig
 import com.gpsmapcamera.app.stamp.VideoFpsOption
+import com.gpsmapcamera.app.ui.screens.computePortraitViewfinderFrame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -167,5 +168,35 @@ class FeaturePipelineTest {
         assertThat(Color.red(mapped[2])).isAtMost(255)
         assertThat(Color.red(mapped[0])).isLessThan(Color.red(mapped[1]))
         assertThat(Color.red(mapped[1])).isLessThan(Color.red(mapped[2]))
+    }
+
+    @Test
+    fun `portrait 9-16 and Full fill full screen width cleanly while 3-4 and 1-1 stay unobstructed`() {
+        val phoneW = 411f
+        val phoneH = 914f
+        val topHud = 88f
+        val bottomHud = 208f
+
+        val f916 = computePortraitViewfinderFrame(phoneW, phoneH, 9f / 16f, topHud, bottomHud)
+        assertThat(f916.widthDp).isWithin(0.1f).of(phoneW)
+        assertThat(f916.heightDp).isWithin(1f).of(730.7f)
+        assertThat(f916.isFullWidthOverlayMode).isTrue()
+
+        val fFull = computePortraitViewfinderFrame(phoneW, phoneH, null, topHud, bottomHud)
+        assertThat(fFull.widthDp).isWithin(0.1f).of(phoneW)
+        assertThat(fFull.heightDp).isWithin(0.1f).of(phoneH)
+        assertThat(fFull.topOffsetDp).isWithin(0.1f).of(0f)
+        assertThat(fFull.isFullWidthOverlayMode).isTrue()
+
+        val f34 = computePortraitViewfinderFrame(phoneW, phoneH, 3f / 4f, topHud, bottomHud)
+        assertThat(f34.widthDp).isWithin(0.1f).of(phoneW)
+        assertThat(f34.topOffsetDp).isAtLeast(topHud)
+        assertThat(f34.topOffsetDp + f34.heightDp).isAtMost(phoneH - bottomHud)
+        assertThat(f34.isFullWidthOverlayMode).isFalse()
+
+        val f11 = computePortraitViewfinderFrame(phoneW, phoneH, 1f, topHud, bottomHud)
+        assertThat(f11.widthDp).isWithin(0.1f).of(phoneW)
+        assertThat(f11.heightDp).isWithin(0.1f).of(phoneW)
+        assertThat(f11.isFullWidthOverlayMode).isFalse()
     }
 }

@@ -6,15 +6,15 @@
 
 ## Download APK
 
-> **Latest Release (`v1.4.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.4.1`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.4.0`
-- **iPhone iOS 26 Liquid Glass Design:** Translucent frosted-glass control capsules with specular rim highlights, animated Liquid Glass `PHOTO | VIDEO` switcher pill, halo shutter button, translucent lens dots & ruler drawer, and matching glass Settings cards.
-- **Cleaner Top Bar (No `±` Accuracy Pill Clutter):** Removed the top bar telemetry/accuracy pill across both Portrait and Landscape so the top edge stays clean while GPS lock, accuracy, and map inspection stay tucked cleanly on the bottom card.
-- **Instant, Crisp iPhone-Style Photo Light & Smart HDR Processing:** Replaced slow multi-frame capture bracketing (which caused shutter delay and motion blur) with fast single-frame capture paired with in-place strip-based computational light balancing, Retinex shadow/highlight recovery, noise-gated micro-sharpening, warm daylight color balance, and perceptual vibrance (`HdrFusionProcessor`). Every photo—both standard and **HDR**—now shoots instantaneously with sharper edges and brighter, richer lighting.
+### What's New in `v1.4.1`
+- **Full-Width `9:16`, `Full`, and `Video` Viewfinder + Floating Liquid Glass HUD:** Expanded the live preview edge-to-edge across full screen width in `9:16`, `Full`, and `Video` modes with floating Liquid Glass controls and an un-truncated full-width GPS stamp card right above the dock (no narrow pillarboxed viewfinder or squished card).
+- **Upright Top HUD Pills + Tilt Hysteresis:** Fixed `"HDR"` and `"9:16"` top bar pills rotating 90° sideways inside horizontal capsules and added orientation sensor hysteresis when aiming up/down.
+- **Includes all `v1.4.0` improvements:** iOS 26 Liquid Glass design (`LiquidGlass.kt`), clean top bar without the `±` accuracy pill, and crisp single-frame iPhone-style light & Smart HDR processing (`HdrFusionProcessor`).
 
 ### How to Install the APK on Android
 1. On your Android phone, tap **[Download GeoLens.apk](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**.

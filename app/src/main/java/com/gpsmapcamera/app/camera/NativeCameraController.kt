@@ -188,10 +188,32 @@ class NativeCameraController(private val context: Context) {
     private val orientationListener = object : OrientationEventListener(context) {
         override fun onOrientationChanged(orientation: Int) {
             if (orientation == ORIENTATION_UNKNOWN) return
-            val nextRot = when (orientation) {
-                in 45..134 -> Surface.ROTATION_270
-                in 135..224 -> Surface.ROTATION_180
-                in 225..314 -> Surface.ROTATION_90
+            // Hysteresis buffer around 45/135/225/315 deg prevents false 90-deg flips when shooting upward/downward
+            val nextRot = when (currentPhysicalRotation) {
+                Surface.ROTATION_0 -> when (orientation) {
+                    in 58..134 -> Surface.ROTATION_270
+                    in 135..224 -> Surface.ROTATION_180
+                    in 225..302 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                Surface.ROTATION_90 -> when (orientation) {
+                    in 212..328 -> Surface.ROTATION_90
+                    in 122..211 -> Surface.ROTATION_180
+                    in 329..359, in 0..44 -> Surface.ROTATION_0
+                    else -> Surface.ROTATION_270
+                }
+                Surface.ROTATION_180 -> when (orientation) {
+                    in 122..238 -> Surface.ROTATION_180
+                    in 58..121 -> Surface.ROTATION_270
+                    in 239..302 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                Surface.ROTATION_270 -> when (orientation) {
+                    in 32..148 -> Surface.ROTATION_270
+                    in 149..238 -> Surface.ROTATION_180
+                    in 316..359, in 0..31 -> Surface.ROTATION_0
+                    else -> Surface.ROTATION_90
+                }
                 else -> Surface.ROTATION_0
             }
             if (nextRot != currentPhysicalRotation) {

@@ -31,20 +31,25 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -130,6 +135,57 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val AppleAmber = Color(0xFFFFD60A)
+
+internal data class PortraitViewfinderFrame(
+    val widthDp: Float,
+    val heightDp: Float,
+    val topOffsetDp: Float,
+    val resolvedAspect: Float,
+    val isFullWidthOverlayMode: Boolean
+)
+
+/**
+ * Computes full-width Portrait viewfinder dimensions across 3:4, 9:16, 1:1, Full, and Video.
+ * On tall screens, 9:16, Full, and Video span full screen width and allow Liquid Glass HUD
+ * bars to float cleanly over top/bottom edges instead of shrinking the preview into a small box.
+ */
+internal fun computePortraitViewfinderFrame(
+    fullWidthDp: Float,
+    fullHeightDp: Float,
+    fixedTargetAspect: Float?,
+    topHudClearanceDp: Float,
+    bottomDockClearanceDp: Float
+): PortraitViewfinderFrame {
+    val safeW = fullWidthDp.coerceAtLeast(120f)
+    val safeH = fullHeightDp.coerceAtLeast(240f)
+    val screenAspect = safeW / safeH
+    val resolvedAspect = fixedTargetAspect ?: screenAspect
+
+    val (frameW, frameH) = if (fixedTargetAspect == null) {
+        safeW to safeH
+    } else if (screenAspect <= resolvedAspect) {
+        safeW to (safeW / resolvedAspect)
+    } else {
+        (safeH * resolvedAspect) to safeH
+    }
+
+    val clearMidHeight = (safeH - topHudClearanceDp - bottomDockClearanceDp).coerceAtLeast(140f)
+    val overlapsHud = fixedTargetAspect == null || frameH > clearMidHeight
+
+    val topOffset = when {
+        fixedTargetAspect == null -> 0f
+        !overlapsHud -> topHudClearanceDp + (clearMidHeight - frameH) / 2f
+        else -> ((safeH - frameH) * 0.34f).coerceAtLeast(0f)
+    }
+
+    return PortraitViewfinderFrame(
+        widthDp = frameW,
+        heightDp = frameH,
+        topOffsetDp = topOffset,
+        resolvedAspect = resolvedAspect,
+        isFullWidthOverlayMode = overlapsHud
+    )
+}
 
 @Composable
 fun CameraScreen(
@@ -303,30 +359,17 @@ fun CameraScreen(
         }
     }
 
-    val viewfinderBox: @Composable (Modifier) -> Unit = { containerMod ->
-        BoxWithConstraints(
-            modifier = containerMod,
-            contentAlignment = Alignment.Center
-        ) {
-            val availAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 0.75f
-            val resolvedAspect = fixedTargetAspect ?: availAspect
-            measuredPhotoTargetAspect = resolvedAspect
-
-            val frameModifier = if (fixedTargetAspect == null) {
-                Modifier.fillMaxSize()
-            } else if (availAspect > resolvedAspect) {
+    val interactivePreviewBox: @Composable (Modifier, Boolean, Boolean, @Composable BoxScope.() -> Unit) -> Unit =
+        { frameModifier, hideBezelBorder, showErrorLower, extraOverlays ->
+            val bezelRadius = when {
+                hideBezelBorder -> 0.dp
+                isLandscape -> 18.dp
+                else -> 20.dp
+            }
+            val borderModifier = if (hideBezelBorder) {
                 Modifier
-                    .fillMaxHeight()
-                    .aspectRatio(resolvedAspect)
             } else {
                 Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(resolvedAspect)
-            }
-
-            val bezelRadius = if (isLandscape) 18.dp else 22.dp
-            Box(
-                modifier = frameModifier
                     .clip(RoundedCornerShape(bezelRadius))
                     .border(
                         width = 0.7.dp,
@@ -339,6 +382,11 @@ fun CameraScreen(
                         ),
                         shape = RoundedCornerShape(bezelRadius)
                     )
+            }
+
+            Box(
+                modifier = frameModifier
+                    .then(borderModifier)
                     .onSizeChanged { viewfinderSizePx = it }
                     .pointerInput(Unit) {
                         detectTransformGestures { _, _, zoom, _ ->
@@ -378,83 +426,13 @@ fun CameraScreen(
                     )
                 }
 
-                // Landscape: Clean viewfinder with only REC badge (when recording), right vertical zoom, and bottom card
-                if (isLandscape) {
-                    if (cameraState.isRecording) {
-                        RecordingBadge(
-                            durationSec = cameraState.recordingDurationSec,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp)
-                        )
-                    }
-
-                    // Bottom GPS Map Stamp Card (compact in landscape so view stays >80% clear)
-                    BottomGpsStampCard(
-                        snapshot = snapshot,
-                        mapBitmap = mapBitmap,
-                        config = config,
-                        compact = true,
-                        onCardClick = { showLocationSheet = true },
-                        onRefreshClick = onRefreshLocation,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, bottom = 8.dp, end = 64.dp)
-                            .widthIn(max = 420.dp)
-                    )
-
-                    // Right-edge minimal vertical Apple-style lens dots & expandable zoom ruler
-                    if (cameraState.lensFacing == CameraSelector.LENS_FACING_BACK) {
-                        AppleVerticalZoomRail(
-                            cameraState = cameraState,
-                            expanded = isZoomSliderVisible,
-                            onSelectLens = {
-                                notifyZoomTouch()
-                                cameraController.selectBackLens(it)
-                            },
-                            onZoomTo = { z ->
-                                notifyZoomTouch()
-                                cameraController.setEffectiveZoom(z)
-                            },
-                            onDragDelta = { deltaY, heightPx ->
-                                notifyZoomTouch()
-                                // Dragging UP increases zoom
-                                cameraController.dragZoomByFraction(-(deltaY / heightPx.coerceAtLeast(120f)))
-                            },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 6.dp)
-                        )
-                    }
-                } else {
-                    // Portrait: REC pill at top-center + Bottom GPS Map Card tucked cleanly at bottom of viewfinder
-                    if (cameraState.isRecording) {
-                        RecordingBadge(
-                            durationSec = cameraState.recordingDurationSec,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 10.dp)
-                        )
-                    }
-
-                    BottomGpsStampCard(
-                        snapshot = snapshot,
-                        mapBitmap = mapBitmap,
-                        config = config,
-                        compact = false,
-                        onCardClick = { showLocationSheet = true },
-                        onRefreshClick = onRefreshLocation,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                    )
-                }
+                extraOverlays()
 
                 cameraState.errorMessage?.let { msg ->
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .padding(horizontal = 12.dp, vertical = if (showErrorLower) 92.dp else 14.dp)
                             .liquidGlass(
                                 shape = RoundedCornerShape(99.dp),
                                 tintColor = Color(0xFFDC2626),
@@ -468,7 +446,6 @@ fun CameraScreen(
                 }
             }
         }
-    }
 
     if (isLandscape) {
         // Apple iOS 26 Liquid Glass Landscape: [Floating Glass Left Utilities] | [Viewfinder + Right Zoom] | [Right Shutter Rail]
@@ -545,7 +522,6 @@ fun CameraScreen(
                             label = config.aspectRatio.shortLabel,
                             highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
                             enabled = !cameraState.isCapturingPhoto,
-                            rotationDeg = animatedIconRotation,
                             compactInner = true,
                             onClick = onCycleAspectRatio
                         )
@@ -554,7 +530,6 @@ fun CameraScreen(
                             label = "${config.videoFps.shortLabel}F",
                             highlighted = config.videoFps != VideoFpsOption.AUTO,
                             enabled = !cameraState.isRecording,
-                            rotationDeg = animatedIconRotation,
                             compactInner = true,
                             onClick = onCycleVideoFps
                         )
@@ -566,7 +541,6 @@ fun CameraScreen(
                         label = "HDR",
                         highlighted = config.hdrEnabled,
                         enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
-                        rotationDeg = animatedIconRotation,
                         compactInner = true,
                         onClick = onToggleHdr
                     )
@@ -593,12 +567,75 @@ fun CameraScreen(
             }
 
             // Center Viewfinder (takes all remaining horizontal space cleanly)
-            viewfinderBox(
-                Modifier
+            BoxWithConstraints(
+                modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(vertical = 4.dp)
-            )
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val availAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 1.77f
+                val resolvedAspect = fixedTargetAspect ?: availAspect
+                measuredPhotoTargetAspect = resolvedAspect
+
+                val frameModifier = if (fixedTargetAspect == null) {
+                    Modifier.fillMaxSize()
+                } else if (availAspect > resolvedAspect) {
+                    Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(resolvedAspect)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(resolvedAspect)
+                }
+
+                interactivePreviewBox(frameModifier, false, false) {
+                    if (cameraState.isRecording) {
+                        RecordingBadge(
+                            durationSec = cameraState.recordingDurationSec,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                        )
+                    }
+
+                    BottomGpsStampCard(
+                        snapshot = snapshot,
+                        mapBitmap = mapBitmap,
+                        config = config,
+                        compact = true,
+                        onCardClick = { showLocationSheet = true },
+                        onRefreshClick = onRefreshLocation,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 8.dp, bottom = 8.dp, end = 64.dp)
+                            .widthIn(max = 420.dp)
+                    )
+
+                    if (cameraState.lensFacing == CameraSelector.LENS_FACING_BACK) {
+                        AppleVerticalZoomRail(
+                            cameraState = cameraState,
+                            expanded = isZoomSliderVisible,
+                            onSelectLens = {
+                                notifyZoomTouch()
+                                cameraController.selectBackLens(it)
+                            },
+                            onZoomTo = { z ->
+                                notifyZoomTouch()
+                                cameraController.setEffectiveZoom(z)
+                            },
+                            onDragDelta = { deltaY, heightPx ->
+                                notifyZoomTouch()
+                                cameraController.dragZoomByFraction(-(deltaY / heightPx.coerceAtLeast(120f)))
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 6.dp)
+                        )
+                    }
+                }
+            }
 
             // Right Liquid Glass Shutter Rail (98dp)
             Column(
@@ -646,144 +683,232 @@ fun CameraScreen(
             }
         }
     } else {
-        // Apple iOS 26 Liquid Glass Portrait: [Twin Floating Glass Top Capsules] -> [Viewfinder] -> [Glass Zoom + Glass Mode + Shutter]
-        Column(
+        // Apple iOS 26 Liquid Glass Full-Screen Portrait Stage:
+        // Full/9:16/Video fill full screen width edge-to-edge under floating translucent Liquid Glass bars;
+        // 3:4 & 1:1 fit full width inside the unobstructed middle window between top & bottom HUDs.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .statusBarsPadding()
-                .navigationBarsPadding()
         ) {
-            // Minimal Top Liquid Glass Bar (48dp) — cleanly outside viewfinder with zero accuracy pill clutter
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Left Liquid Glass Pill: Flash + HDR
-                Row(
-                    modifier = Modifier
-                        .liquidGlass(shape = RoundedCornerShape(99.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (cameraState.hasFlashUnit) {
-                        GlassIconClusterItem(
-                            onClick = { cameraController.cycleFlash() },
-                            highlighted = cameraState.flashSetting != FlashSetting.OFF,
-                            rotationDeg = animatedIconRotation
-                        ) {
-                            Icon(
-                                imageVector = flashIcon(cameraState.flashSetting),
-                                contentDescription = "Flash",
-                                tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        GlassVerticalDivider()
-                    }
+            val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val topHudClearance = statusTop + 56.dp
+            val bottomDockClearance = navBottom + if (cameraState.lensFacing == CameraSelector.LENS_FACING_BACK) 184.dp else 132.dp
 
-                    HudControlPill(
-                        label = "HDR",
-                        highlighted = config.hdrEnabled,
-                        enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
-                        rotationDeg = animatedIconRotation,
-                        compactInner = true,
-                        onClick = onToggleHdr
+            val frame = computePortraitViewfinderFrame(
+                fullWidthDp = maxWidth.value,
+                fullHeightDp = maxHeight.value,
+                fixedTargetAspect = fixedTargetAspect,
+                topHudClearanceDp = topHudClearance.value,
+                bottomDockClearanceDp = bottomDockClearance.value
+            )
+            measuredPhotoTargetAspect = frame.resolvedAspect
+
+            val isFullScreenAspect = cameraState.captureMode == CaptureMode.PHOTO &&
+                config.aspectRatio == AspectRatioOption.FULL
+
+            interactivePreviewBox(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = frame.topOffsetDp.dp)
+                    .size(width = frame.widthDp.dp, height = frame.heightDp.dp),
+                isFullScreenAspect,
+                frame.isFullWidthOverlayMode
+            ) {
+                if (cameraState.isRecording && !frame.isFullWidthOverlayMode) {
+                    RecordingBadge(
+                        durationSec = cameraState.recordingDurationSec,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
                     )
                 }
 
-                // Right Liquid Glass Pill: Aspect/FPS + Map Layer + Settings
-                Row(
-                    modifier = Modifier
-                        .liquidGlass(shape = RoundedCornerShape(99.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (cameraState.captureMode == CaptureMode.PHOTO) {
-                        HudControlPill(
-                            label = config.aspectRatio.shortLabel,
-                            highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
-                            enabled = !cameraState.isCapturingPhoto,
-                            rotationDeg = animatedIconRotation,
-                            compactInner = true,
-                            onClick = onCycleAspectRatio
-                        )
-                    } else {
-                        HudControlPill(
-                            label = if (config.videoFps == VideoFpsOption.AUTO) "AUTO" else "${config.videoFps.targetFps}p",
-                            highlighted = config.videoFps != VideoFpsOption.AUTO,
-                            enabled = !cameraState.isRecording,
-                            rotationDeg = animatedIconRotation,
-                            compactInner = true,
-                            onClick = onCycleVideoFps
-                        )
-                    }
-
-                    GlassVerticalDivider()
-
-                    Row(
+                // In 3:4 & 1:1 modes, card tucks inside bottom of framed viewfinder
+                if (!frame.isFullWidthOverlayMode) {
+                    BottomGpsStampCard(
+                        snapshot = snapshot,
+                        mapBitmap = mapBitmap,
+                        config = config,
+                        compact = false,
+                        onCardClick = { showLocationSheet = true },
+                        onRefreshClick = onRefreshLocation,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .clickable(onClick = onCycleMapType)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = "Map Layer",
-                            tint = LiquidGlassTokens.AccentSky,
-                            modifier = Modifier
-                                .size(13.dp)
-                                .rotate(animatedIconRotation)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = shortMapTypeLabel(config.mapType),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    GlassVerticalDivider()
-
-                    GlassIconClusterItem(
-                        onClick = onOpenSettings,
-                        rotationDeg = animatedIconRotation
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    )
                 }
             }
 
-            // Center Unobstructed WYSIWYG Viewfinder
-            viewfinderBox(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-            )
-
-            // Bottom Apple iOS 26 Liquid Glass Dock
+            // Floating Top Liquid Glass Control Bar (cleanly clear of status bar, zero ± accuracy pill)
             Column(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color.Black)
-                    .padding(top = 8.dp, bottom = 14.dp),
+                    .statusBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Left Liquid Glass Pill: Flash + HDR (upright text labels!)
+                    Row(
+                        modifier = Modifier
+                            .liquidGlass(shape = RoundedCornerShape(99.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (cameraState.hasFlashUnit) {
+                            GlassIconClusterItem(
+                                onClick = { cameraController.cycleFlash() },
+                                highlighted = cameraState.flashSetting != FlashSetting.OFF,
+                                rotationDeg = animatedIconRotation
+                            ) {
+                                Icon(
+                                    imageVector = flashIcon(cameraState.flashSetting),
+                                    contentDescription = "Flash",
+                                    tint = if (cameraState.flashSetting != FlashSetting.OFF) AppleAmber else Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            GlassVerticalDivider()
+                        }
+
+                        HudControlPill(
+                            label = "HDR",
+                            highlighted = config.hdrEnabled,
+                            enabled = !cameraState.isRecording && !cameraState.isCapturingPhoto,
+                            compactInner = true,
+                            onClick = onToggleHdr
+                        )
+                    }
+
+                    // Right Liquid Glass Pill: Aspect/FPS + Map Layer + Settings
+                    Row(
+                        modifier = Modifier
+                            .liquidGlass(shape = RoundedCornerShape(99.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (cameraState.captureMode == CaptureMode.PHOTO) {
+                            HudControlPill(
+                                label = config.aspectRatio.shortLabel,
+                                highlighted = config.aspectRatio != AspectRatioOption.RATIO_3_4,
+                                enabled = !cameraState.isCapturingPhoto,
+                                compactInner = true,
+                                onClick = onCycleAspectRatio
+                            )
+                        } else {
+                            HudControlPill(
+                                label = if (config.videoFps == VideoFpsOption.AUTO) "AUTO" else "${config.videoFps.targetFps}p",
+                                highlighted = config.videoFps != VideoFpsOption.AUTO,
+                                enabled = !cameraState.isRecording,
+                                compactInner = true,
+                                onClick = onCycleVideoFps
+                            )
+                        }
+
+                        GlassVerticalDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .clickable(onClick = onCycleMapType)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Layers,
+                                contentDescription = "Map Layer",
+                                tint = LiquidGlassTokens.AccentSky,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .rotate(animatedIconRotation)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = shortMapTypeLabel(config.mapType),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        GlassVerticalDivider()
+
+                        GlassIconClusterItem(
+                            onClick = onOpenSettings,
+                            rotationDeg = animatedIconRotation
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (cameraState.isRecording && frame.isFullWidthOverlayMode) {
+                    RecordingBadge(
+                        durationSec = cameraState.recordingDurationSec,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+
+            // Floating Bottom Liquid Glass Dock (sits cleanly over bottom edge in 9:16/Full/Video with full-width GPS card above it!)
+            val dockModifier = if (frame.isFullWidthOverlayMode) {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0x55000000),
+                                Color(0xB8000000)
+                            )
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(top = 6.dp, bottom = 14.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(top = 8.dp, bottom = 14.dp)
+            }
+
+            Column(
+                modifier = dockModifier,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (frame.isFullWidthOverlayMode) {
+                    BottomGpsStampCard(
+                        snapshot = snapshot,
+                        mapBitmap = mapBitmap,
+                        config = config,
+                        compact = false,
+                        onCardClick = { showLocationSheet = true },
+                        onRefreshClick = onRefreshLocation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                    )
+                }
+
                 if (cameraState.lensFacing == CameraSelector.LENS_FACING_BACK) {
                     AppleHorizontalZoomStrip(
                         cameraState = cameraState,
@@ -865,7 +990,6 @@ private fun HudControlPill(
     label: String,
     highlighted: Boolean,
     enabled: Boolean,
-    rotationDeg: Float,
     compactInner: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -882,7 +1006,6 @@ private fun HudControlPill(
     Box(
         modifier = pillModifier
             .clickable(enabled = enabled, onClick = onClick)
-            .rotate(rotationDeg)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
