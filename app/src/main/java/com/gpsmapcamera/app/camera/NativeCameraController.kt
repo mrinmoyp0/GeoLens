@@ -265,7 +265,7 @@ class NativeCameraController(private val context: Context) {
         videoFps: VideoFpsOption,
         hdrEnabled: Boolean
     ) {
-        val aspectFamilyChanged = isWideAspectOption(aspectRatio) != isWideAspectOption(aspectRatioSetting)
+        val aspectChanged = aspectRatio != aspectRatioSetting
         val resChanged = photoResolution != photoResolutionSetting || videoResolution != videoResolutionSetting
         val fpsChanged = videoFps != videoFpsSetting && _state.value.captureMode == CaptureMode.VIDEO
         val hdrChanged = hdrEnabled != hdrSetting
@@ -285,9 +285,22 @@ class NativeCameraController(private val context: Context) {
             }
         )
 
-        val needsRebind = resChanged || aspectFamilyChanged || fpsChanged ||
+        val needsRebind = resChanged || aspectChanged || fpsChanged ||
             (hdrChanged && _state.value.captureMode == CaptureMode.VIDEO)
-        if (needsRebind && !_state.value.isRecording && !_state.value.isCapturingPhoto && cameraProvider != null) {
+        if (needsRebind) {
+            postRebindAfterLayout()
+        }
+    }
+
+    private fun postRebindAfterLayout() {
+        val pv = previewViewRef
+        if (pv != null) {
+            pv.post {
+                if (!_state.value.isRecording && !_state.value.isCapturingPhoto && cameraProvider != null) {
+                    rebind()
+                }
+            }
+        } else if (!_state.value.isRecording && !_state.value.isCapturingPhoto && cameraProvider != null) {
             rebind()
         }
     }
@@ -353,7 +366,7 @@ class NativeCameraController(private val context: Context) {
     fun setCaptureMode(mode: CaptureMode) {
         if (_state.value.isRecording || _state.value.captureMode == mode) return
         _state.value = _state.value.copy(captureMode = mode, errorMessage = null)
-        rebind()
+        postRebindAfterLayout()
     }
 
     fun toggleLens() {

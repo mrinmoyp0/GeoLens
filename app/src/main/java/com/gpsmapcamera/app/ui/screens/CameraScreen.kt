@@ -86,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -325,7 +326,7 @@ fun CameraScreen(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -367,10 +368,11 @@ fun CameraScreen(
                 else -> 20.dp
             }
             val borderModifier = if (hideBezelBorder) {
-                Modifier
+                Modifier.clipToBounds()
             } else {
                 Modifier
                     .clip(RoundedCornerShape(bezelRadius))
+                    .clipToBounds()
                     .border(
                         width = 0.7.dp,
                         brush = Brush.linearGradient(
@@ -406,7 +408,20 @@ fun CameraScreen(
             ) {
                 AndroidView(
                     factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
+                    update = { pv ->
+                        // Force TextureView transform & Viewport refresh whenever aspect/mode switches
+                        val activeAspect = config.aspectRatio
+                        val activeMode = cameraState.captureMode
+                        val landscape = isLandscape
+                        pv.tag = "${activeMode.name}:${activeAspect.name}:$landscape"
+                        if (pv.scaleType != PreviewView.ScaleType.FILL_CENTER) {
+                            pv.scaleType = PreviewView.ScaleType.FILL_CENTER
+                        }
+                        pv.requestLayout()
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
                 )
 
                 // Apple-style Tap-to-Focus Reticle + Interactive Vertical Exposure Control Slider

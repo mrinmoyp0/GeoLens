@@ -6,15 +6,14 @@
 
 ## Download APK
 
-> **Latest Release (`v1.4.1`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.4.2`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.4.1`
-- **Full-Width `9:16`, `Full`, and `Video` Viewfinder + Floating Liquid Glass HUD:** Expanded the live preview edge-to-edge across full screen width in `9:16`, `Full`, and `Video` modes with floating Liquid Glass controls and an un-truncated full-width GPS stamp card right above the dock (no narrow pillarboxed viewfinder or squished card).
-- **Upright Top HUD Pills + Tilt Hysteresis:** Fixed `"HDR"` and `"9:16"` top bar pills rotating 90° sideways inside horizontal capsules and added orientation sensor hysteresis when aiming up/down.
-- **Includes all `v1.4.0` improvements:** iOS 26 Liquid Glass design (`LiquidGlass.kt`), clean top bar without the `±` accuracy pill, and crisp single-frame iPhone-style light & Smart HDR processing (`HdrFusionProcessor`).
+### What's New in `v1.4.2`
+- **Instant Aspect Ratio Switching (`3:4`, `9:16`, `1:1`, `Full`):** Fixed a `SurfaceView` clipping issue where switching from `9:16` / `Full` back to `3:4` or `1:1` kept the camera feed stretched across the full `9:16` area. `PreviewView` now uses clipped `TextureView` (`ImplementationMode.COMPATIBLE` + `clipToBounds()`) and post-layout CameraX `ViewPort` rebinding so every aspect switch updates cleanly.
+- **Includes all `v1.4.1` / `v1.4.0` upgrades:** Full-width `9:16` / `Full` / `Video` preview with floating Liquid Glass controls, upright HUD pills with orientation hysteresis, clean top bar with no `±` accuracy pill, and fast blur-free iPhone-style computational light & Smart HDR processing.
 
 ### How to Install the APK on Android
 1. On your Android phone, tap **[Download GeoLens.apk](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**.
