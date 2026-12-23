@@ -95,29 +95,54 @@ object PhotoStampProcessor {
         mirrorHorizontally: Boolean = false,
         targetAspectRatio: Float? = null,
         maxLongEdgePx: Int = 0
+    ): Result<CapturedMediaResult> = processAndSaveBurst(
+        context = context,
+        burstFrames = listOf(jpegBytes),
+        snapshot = snapshot,
+        mapBitmap = mapBitmap,
+        config = config,
+        mirrorHorizontally = mirrorHorizontally,
+        targetAspectRatio = targetAspectRatio,
+        maxLongEdgePx = maxLongEdgePx
+    )
+
+    /**
+     * Merges a multi-frame burst (when > 1 frame is captured) via [MultiFrameFusionEngine],
+     * runs multi-scale local clarity & highlight-safe light optimization via [HdrFusionProcessor],
+     * burns the bottom GPS card, preserves high JPEG quality (98), and writes EXIF + MediaStore.
+     */
+    suspend fun processAndSaveBurst(
+        context: Context,
+        burstFrames: List<ByteArray>,
+        snapshot: LocationSnapshot,
+        mapBitmap: Bitmap?,
+        config: StampConfig,
+        mirrorHorizontally: Boolean = false,
+        targetAspectRatio: Float? = null,
+        maxLongEdgePx: Int = 0
     ): Result<CapturedMediaResult> = withContext(photoWorkerDispatcher) {
-        var uprightBitmap: Bitmap? = null
+        var mergedBitmap: Bitmap? = null
         var stampedBitmap: Bitmap? = null
         var tempFile: File? = null
         try {
-            val rawUpright = decodeUprightBitmapFromBytes(
-                jpegBytes = jpegBytes,
+            val mergeResult = MultiFrameFusionEngine.mergeJpegBurst(
+                burstFrames = burstFrames,
                 mirrorHorizontally = mirrorHorizontally,
+                targetAspectRatio = targetAspectRatio,
                 maxLongEdgePx = maxLongEdgePx
             ) ?: return@withContext Result.failure(IllegalStateException("Failed to decode captured JPEG"))
-            uprightBitmap = rawUpright
+            mergedBitmap = mergeResult.bitmap
 
-            val cropped = cropToAspectRatioIfNeeded(rawUpright, targetAspectRatio)
-            if (cropped !== rawUpright) {
-                rawUpright.recycle()
-                uprightBitmap = null
+            // Multi-scale local clarity, texture recovery & highlight-safe tone balance
+            val enhanced = HdrFusionProcessor.enhanceBitmap(
+                bitmap = mergeResult.bitmap,
+                hdrEnabled = config.hdrEnabled,
+                multiFrameMerged = mergeResult.framesMerged >= 2
+            )
+            if (enhanced !== mergeResult.bitmap) {
+                mergeResult.bitmap.recycle()
             }
-
-            // Instant iPhone-style computational light balance, highlight/shadow recovery & clarity
-            val enhanced = HdrFusionProcessor.enhanceBitmap(cropped, hdrEnabled = config.hdrEnabled)
-            if (enhanced !== cropped) {
-                cropped.recycle()
-            }
+            mergedBitmap = null
             stampedBitmap = enhanced
 
             val canvas = Canvas(enhanced)
@@ -135,7 +160,7 @@ object PhotoStampProcessor {
                 val outFile = File.createTempFile("gps_stamp_", ".jpg", context.cacheDir)
                 tempFile = outFile
                 BufferedOutputStream(FileOutputStream(outFile), 64 * 1024).use { bos ->
-                    enhanced.compress(Bitmap.CompressFormat.JPEG, 97, bos)
+                    enhanced.compress(Bitmap.CompressFormat.JPEG, 98, bos)
                 }
 
                 ExifMetadataWriter.writeToJpeg(outFile, snapshot)
@@ -148,10 +173,28 @@ object PhotoStampProcessor {
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
-            uprightBitmap?.recycle()
+            mergedBitmap?.recycle()
             stampedBitmap?.recycle()
             tempFile?.delete()
         }
+    }
+
+    internal fun decodeAndCropSingleFrame(
+        jpegBytes: ByteArray,
+        mirrorHorizontally: Boolean,
+        targetAspectRatio: Float?,
+        maxLongEdgePx: Int
+    ): Bitmap? {
+        val rawUpright = decodeUprightBitmapFromBytes(
+            jpegBytes = jpegBytes,
+            mirrorHorizontally = mirrorHorizontally,
+            maxLongEdgePx = maxLongEdgePx
+        ) ?: return null
+        val cropped = cropToAspectRatioIfNeeded(rawUpright, targetAspectRatio)
+        if (cropped !== rawUpright) {
+            rawUpright.recycle()
+        }
+        return cropped
     }
 
     fun extractJpegBytes(imageProxy: ImageProxy): ByteArray {
@@ -239,12 +282,11 @@ object PhotoStampProcessor {
         }
     }
 
-    private fun applyExifOrientation(
-        source: Bitmap,
+    internal fun populateExifMatrix(
+        matrix: Matrix,
         orientation: Int,
         mirrorHorizontally: Boolean
-    ): Bitmap {
-        val matrix = Matrix()
+    ) {
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
@@ -263,6 +305,15 @@ object PhotoStampProcessor {
         if (mirrorHorizontally) {
             matrix.postScale(-1f, 1f)
         }
+    }
+
+    private fun applyExifOrientation(
+        source: Bitmap,
+        orientation: Int,
+        mirrorHorizontally: Boolean
+    ): Bitmap {
+        val matrix = Matrix()
+        populateExifMatrix(matrix, orientation, mirrorHorizontally)
 
         val transformed = if (matrix.isIdentity) {
             if (source.isMutable && source.config == Bitmap.Config.ARGB_8888) {

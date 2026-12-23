@@ -6,12 +6,17 @@
 
 ## Download APK
 
-> **Latest Release (`v1.6.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.7.0`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.6.0`
+### What's New in `v1.7.0`
+- **Multi-Frame Sub-Pixel Burst Engine (`MultiFrameFusionEngine`):** Captures a rapid still-capture burst (`3x` on flagship, `2x` on mid-range, `1x` on low-RAM/flash), picks the sharpest lucky frame, aligns hand tremor via coarse-to-fine 5-patch parabolic sub-pixel estimation (`step=3` Bayer-safe SAD), merges matching stationary textures with motion-ghost rejection to suppress shot noise cleanly without blurring edges, and processes everything in the background worker at JPEG `98`.
+- **Full-Sensor `4:3` Capture & Camera2 HQ Still ISP (`NativeCameraController`):** Locks `ImageCapture` to native `4:3` maximum sensor streams before cropping to `9:16` / `1:1` / `Full` (preventing low-res 16:9 pre-binning), replaces soft preview-ring `ZSL` with real `STILL_CAPTURE` + `Camera2Interop` HQ ISP controls (`EDGE_MODE_HIGH_QUALITY`, `NOISE_REDUCTION_MODE_HIGH_QUALITY`, aberration correction, `OIS`), and adds optional **Stock ISP (OEM Vendor Extensions `AUTO`/`HDR`)** and **Fast HQ** modes in Settings.
+- **Upgraded Multi-Scale Clarity & Anti-Halo Sharpness (`HdrFusionProcessor`):** Restores midtone local clarity across light walls, tiles, fabrics, and doors (`0.12`–`0.78` luminance instead of zeroing above 58%), restricts flat smoothing strictly to deep dark shadow grain, and clamps fine sharpening within local neighbor bounds to eliminate edge halos while keeping `v1.5.1` highlight & warm color balance intact.
+
+### Previously in `v1.6.0`
 - **All-Device Performance Optimization & R8 Shrunk APK (~3.94 MB):** Enabled release R8 minification and resource shrinking (shrinking APK size from ~17.3 MB to ~3.94 MB for faster cold starts, smaller RAM footprint, and optimized Compose/Kotlin execution on both flagships like Galaxy S23 and budget phones).
 - **Zero-Recomposition Camera Viewfinder Architecture:** Isolated `snapshotFlow` & `mapBitmapFlow` updates solely to `LiveBottomGpsStampCard` and `LocationDetailsSheet`, throttled compass sensor math (`~150ms` / `>= 3.0°` circular delta), pooled `SimpleDateFormat` + `StampCardRenderer` paints, eliminated per-frame `LiquidGlass` gradient allocations via `drawWithCache`, and deferred UI animations (`rotationZ`, shutter curtain flash, `LiquidModeSwitcher`, `LensStopDots`) to Layout/Layer phases.
 - **Adaptive Hardware Preview & Camera Pipeline Efficiency (`DevicePerformanceTier`):** Caps `Preview` stream resolution cleanly per device tier (`720p` on low-RAM/4-core devices up to `1080p` on flagships — leaving Photo/Video capture at full selected resolution!), caches Camera2 lens probing off the Main Thread, unbinds hidden preview when inside Settings/Gallery, and eliminates redundant per-second video overlay bitmap copies.

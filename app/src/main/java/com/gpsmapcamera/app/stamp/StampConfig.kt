@@ -42,6 +42,12 @@ enum class VideoFpsOption(val label: String, val shortLabel: String, val targetF
     FPS_60("60 fps (Smooth)", "60", 60)
 }
 
+enum class CaptureQualityMode(val label: String, val shortLabel: String) {
+    PRO_MULTI_FRAME("Multi-Frame Clarity Burst (Default)", "Burst"),
+    OEM_EXTENSIONS("Stock Camera ISP (OEM Extensions)", "Stock"),
+    FAST_HQ_STILL("Fast High-Quality Still", "Fast HQ")
+}
+
 data class StampConfig(
     val template: StampTemplate = StampTemplate.DARK_GLASS,
     val mapType: MapTypeOption = MapTypeOption.SATELLITE,
@@ -50,6 +56,7 @@ data class StampConfig(
     val videoResolution: VideoResolutionOption = VideoResolutionOption.FHD_1080P,
     val aspectRatio: AspectRatioOption = AspectRatioOption.RATIO_3_4,
     val videoFps: VideoFpsOption = VideoFpsOption.AUTO,
+    val captureQualityMode: CaptureQualityMode = CaptureQualityMode.PRO_MULTI_FRAME,
     val hdrEnabled: Boolean = false,
     val showMapThumbnail: Boolean = true,
     val showAddress: Boolean = true,
@@ -92,6 +99,11 @@ class StampPrefsRepository(context: Context) {
         val videoFps = runCatching {
             VideoFpsOption.valueOf(prefs.getString("video_fps", VideoFpsOption.AUTO.name)!!)
         }.getOrDefault(VideoFpsOption.AUTO)
+        val qualityMode = runCatching {
+            CaptureQualityMode.valueOf(
+                prefs.getString("capture_quality_mode", CaptureQualityMode.PRO_MULTI_FRAME.name)!!
+            )
+        }.getOrDefault(CaptureQualityMode.PRO_MULTI_FRAME)
 
         return StampConfig(
             template = template,
@@ -101,6 +113,7 @@ class StampPrefsRepository(context: Context) {
             videoResolution = videoRes,
             aspectRatio = aspectRatio,
             videoFps = videoFps,
+            captureQualityMode = qualityMode,
             hdrEnabled = prefs.getBoolean("hdr_enabled", false),
             showMapThumbnail = prefs.getBoolean("show_map", true),
             showAddress = prefs.getBoolean("show_address", true),
@@ -125,6 +138,7 @@ class StampPrefsRepository(context: Context) {
             .putString("video_res", next.videoResolution.name)
             .putString("aspect_ratio", next.aspectRatio.name)
             .putString("video_fps", next.videoFps.name)
+            .putString("capture_quality_mode", next.captureQualityMode.name)
             .putBoolean("hdr_enabled", next.hdrEnabled)
             .putBoolean("show_map", next.showMapThumbnail)
             .putBoolean("show_address", next.showAddress)

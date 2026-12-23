@@ -1,5 +1,6 @@
 # Keep CameraX, Play Services, ExifInterface, and Kotlin Enums intact under R8
 -keep class androidx.camera.** { *; }
+-keep class androidx.camera.extensions.** { *; }
 -keep class com.google.android.gms.** { *; }
 -keep class androidx.exifinterface.** { *; }
 -keep class com.gpsmapcamera.app.BuildConfig { *; }

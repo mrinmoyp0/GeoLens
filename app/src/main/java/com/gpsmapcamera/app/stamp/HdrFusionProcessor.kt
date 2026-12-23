@@ -63,7 +63,7 @@ object HdrFusionProcessor {
      * Enhances a full-resolution mutable ARGB_8888 [bitmap] in-place using bounded horizontal
      * strips so 12MP-50MP photos process quickly with minimal heap allocation and minimal JNI calls.
      */
-    fun enhanceBitmap(bitmap: Bitmap, hdrEnabled: Boolean): Bitmap {
+    fun enhanceBitmap(bitmap: Bitmap, hdrEnabled: Boolean, multiFrameMerged: Boolean = false): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 4 || h < 4) return bitmap
@@ -74,7 +74,7 @@ object HdrFusionProcessor {
             bitmap.copy(Bitmap.Config.ARGB_8888, true)
         }
 
-        val (profile, illGrid) = analyzeScene(w, h, hdrEnabled) { srcY, rowOut ->
+        val (profile, illGrid) = analyzeScene(w, h, hdrEnabled, multiFrameMerged) { srcY, rowOut ->
             target.getPixels(rowOut, 0, w, 0, srcY, w, 1)
         }
 
@@ -104,7 +104,7 @@ object HdrFusionProcessor {
 
             target.getPixels(bandPixels, 0, w, 0, yStart, w, readH)
 
-            // 1. Apply highlight-safe light balance & contrast tone map once per pixel
+            // 1. Apply highlight-safe light balance, local midtone clarity & contrast tone map once per pixel
             toneAndColorPass(
                 pixels = bandPixels,
                 width = w,
@@ -114,10 +114,11 @@ object HdrFusionProcessor {
                 profile = profile,
                 illGrid = illGrid,
                 xTable = xTable,
-                sCurveLut = sCurveLut
+                sCurveLut = sCurveLut,
+                multiFrameMerged = multiFrameMerged
             )
 
-            // 2. Apply shadow-noise smoothing + edge-gated luminance sharpening using exact 3-row neighborhood
+            // 2. Apply shadow-noise smoothing + edge-gated anti-halo luminance sharpening using exact 3-row neighborhood
             val writeCount = yEndExclusive - yStart
             val nextBoundarySrcOff = (writeCount - 1) * w
 
@@ -157,7 +158,8 @@ object HdrFusionProcessor {
                             currLum = rollCurrLum,
                             nextLum = rollNextLum,
                             sharpenAmount = profile.sharpenAmount,
-                            noiseFloor = profile.noiseFloor
+                            noiseFloor = profile.noiseFloor,
+                            multiFrameMerged = multiFrameMerged
                         )
                     }
 
@@ -200,13 +202,14 @@ object HdrFusionProcessor {
         pixels: IntArray,
         width: Int,
         height: Int,
-        hdrEnabled: Boolean
+        hdrEnabled: Boolean,
+        multiFrameMerged: Boolean = false
     ): IntArray {
         if (width < 4 || height < 4 || pixels.size < width * height) {
             return pixels.copyOf()
         }
         val out = pixels.copyOf()
-        val (profile, illGrid) = analyzeScene(width, height, hdrEnabled) { srcY, rowOut ->
+        val (profile, illGrid) = analyzeScene(width, height, hdrEnabled, multiFrameMerged) { srcY, rowOut ->
             System.arraycopy(out, srcY * width, rowOut, 0, width)
         }
         val sCurveLut = buildContrastCurveLut(hdrEnabled)
@@ -221,7 +224,8 @@ object HdrFusionProcessor {
             profile = profile,
             illGrid = illGrid,
             xTable = xTable,
-            sCurveLut = sCurveLut
+            sCurveLut = sCurveLut,
+            multiFrameMerged = multiFrameMerged
         )
 
         filterArrayDetailAndDenoise(
@@ -229,7 +233,8 @@ object HdrFusionProcessor {
             width = width,
             height = height,
             sharpenAmount = profile.sharpenAmount,
-            noiseFloor = profile.noiseFloor
+            noiseFloor = profile.noiseFloor,
+            multiFrameMerged = multiFrameMerged
         )
         return out
     }
@@ -238,6 +243,7 @@ object HdrFusionProcessor {
         w: Int,
         h: Int,
         hdrEnabled: Boolean,
+        multiFrameMerged: Boolean,
         readRowAtY: (srcY: Int, rowOut: IntArray) -> Unit
     ): Pair<SceneProfile, IlluminationGrid> {
         val maxGrid = 144f
@@ -273,7 +279,7 @@ object HdrFusionProcessor {
             }
         }
 
-        val profile = computeSceneProfile(hist, sumR, sumG, sumB, count, hdrEnabled)
+        val profile = computeSceneProfile(hist, sumR, sumG, sumB, count, hdrEnabled, multiFrameMerged)
         blurGridSeparable(gridData, gw, gh, radius = max(2, min(gw, gh) / 14))
         return profile to IlluminationGrid(gw, gh, gridData)
     }
@@ -284,7 +290,8 @@ object HdrFusionProcessor {
         sumG: Long,
         sumB: Long,
         sampleCount: Int,
-        hdrEnabled: Boolean
+        hdrEnabled: Boolean,
+        multiFrameMerged: Boolean = false
     ): SceneProfile {
         val total = sampleCount.coerceAtLeast(1)
         val p10 = percentileFromHist(hist, total, 0.10f) / 255f
@@ -323,9 +330,19 @@ object HdrFusionProcessor {
         val wbGreen = 1.0f
         val wbBlue = 1.0f
 
-        // Gate sharpening harder in dim scenes so flat painted walls remain smooth and clean
-        val noiseFloor = if (p50 < 0.25f) 7.5f else 4.5f
-        val sharpenAmount = if (hdrEnabled) 0.46f else 0.32f
+        // Temporal merge lowers sensor shot noise cleanly so micro-detail sharpening can run crisp without grain
+        val noiseFloor = when {
+            multiFrameMerged && p50 < 0.25f -> 3.4f
+            multiFrameMerged -> 2.0f
+            p50 < 0.25f -> 5.0f
+            else -> 2.8f
+        }
+        val sharpenAmount = when {
+            multiFrameMerged && hdrEnabled -> 0.80f
+            multiFrameMerged -> 0.62f
+            hdrEnabled -> 0.68f
+            else -> 0.52f
+        }
         val vibranceAmount = if (hdrEnabled) 0.14f else 0.08f
 
         return SceneProfile(
@@ -409,7 +426,8 @@ object HdrFusionProcessor {
         profile: SceneProfile,
         illGrid: IlluminationGrid,
         xTable: BilinearXTable,
-        sCurveLut: FloatArray
+        sCurveLut: FloatArray,
+        multiFrameMerged: Boolean = false
     ) {
         val maxYDenom = (fullHeight - 1).coerceAtLeast(1).toFloat()
         val gridW = illGrid.gridW
@@ -422,7 +440,12 @@ object HdrFusionProcessor {
 
         val hiThreshold = 0.62f
         val darkPivot = 0.48f
-        val clarityGain = if (profile.sharpenAmount > 0.40f) 0.08f else 0.045f
+        val clarityGain = when {
+            multiFrameMerged && profile.sharpenAmount > 0.70f -> 0.17f
+            profile.sharpenAmount > 0.60f -> 0.15f
+            multiFrameMerged -> 0.13f
+            else -> 0.11f
+        }
 
         val profGain = profile.exposureGain
         val shadowStr = profile.shadowStrength
@@ -455,11 +478,9 @@ object HdrFusionProcessor {
                 val lum255 = (0.2126f * rawR + 0.7152f * rawG + 0.0722f * rawB).coerceIn(0f, 255f)
                 val lumNorm = lum255 / 255f
 
-                // Anchor deepest blacks (lum < 0.08 -> 20) smoothly so dark speakers/bezels stay rich black,
-                // while ramping lift cleanly through mid-shadows (0.08..0.48) and strictly zeroing boost on highlights (>= 0.54)
+                // Anchor deepest blacks smoothly while unlocking full local micro-contrast clarity on walls/tiles/objects
                 val blackAnchorTaper = ((lumNorm - 0.03f) / 0.09f).coerceIn(0f, 1f)
                 val highlightTaper = (1f - ((lumNorm - 0.34f) / 0.24f).coerceIn(0f, 1f))
-                val effectiveShadowWindow = blackAnchorTaper * highlightTaper
 
                 val localAmbient = if (isSingleCellGrid) {
                     gridData.getOrElse(0) { 0.5f }
@@ -499,11 +520,13 @@ object HdrFusionProcessor {
                     combinedGain = min(combinedGain, localShadowGain.coerceIn(0.80f, 1.0f))
                 }
 
-                // Monotonic rational curve + filmic contrast
+                // Monotonic rational curve + filmic contrast + full-range midtone clarity (no >=0.58 cutoff)
                 val rationalLum = ((combinedGain * lumNorm) / (1f + (combinedGain - 1f) * lumNorm))
                     .coerceIn(0f, 1f)
                 val baseTarget = sCurveLut[(rationalLum * 255f).roundToInt().coerceIn(0, 255)]
-                val midWeight = (4f * baseTarget * (1f - baseTarget)).coerceIn(0f, 1f) * effectiveShadowWindow
+                val clarityFloor = ((baseTarget - 0.05f) / 0.10f).coerceIn(0f, 1f)
+                val clarityCeiling = (1f - ((baseTarget - 0.72f) / 0.22f).coerceIn(0f, 1f))
+                val midWeight = (4f * baseTarget * (1f - baseTarget)).coerceIn(0f, 1f) * clarityFloor * clarityCeiling
                 val targetLum = (baseTarget + (baseTarget - localAmbient) * clarityGain * midWeight).coerceIn(0f, 1f)
 
                 // Guard bright peak channel so colorful highlights (skin, red clothing, neon) never clip red/green channels separately
@@ -549,7 +572,8 @@ object HdrFusionProcessor {
         width: Int,
         height: Int,
         sharpenAmount: Float,
-        noiseFloor: Float
+        noiseFloor: Float,
+        multiFrameMerged: Boolean = false
     ) {
         if (width < 3 || height < 3) return
         var prevRow = pixels.copyOfRange(0, width)
@@ -572,7 +596,8 @@ object HdrFusionProcessor {
                 currLum = currLum,
                 nextLum = nextLum,
                 sharpenAmount = sharpenAmount,
-                noiseFloor = noiseFloor
+                noiseFloor = noiseFloor,
+                multiFrameMerged = multiFrameMerged
             )
             if (y + 2 < height) {
                 val recRow = prevRow
@@ -600,11 +625,21 @@ object HdrFusionProcessor {
         currLum: FloatArray,
         nextLum: FloatArray,
         sharpenAmount: Float,
-        noiseFloor: Float
+        noiseFloor: Float,
+        multiFrameMerged: Boolean
     ) {
+        val smoothMaxLuma = if (multiFrameMerged) 42f else 64f
+        val smoothMaxDiff = if (multiFrameMerged) 5.5f else 6.5f
+        val smoothBlend = if (multiFrameMerged) 0.18f else 0.22f
+        val smoothKeep = 1f - smoothBlend
+
         for (x in 1 until width - 1) {
             val cL = currLum[x]
-            val blur8 = (currLum[x - 1] + currLum[x + 1] + prevLum[x] + nextLum[x]) * 0.15f +
+            val lL = currLum[x - 1]
+            val rL = currLum[x + 1]
+            val uL = prevLum[x]
+            val dL = nextLum[x]
+            val blur8 = (lL + rL + uL + dL) * 0.15f +
                 (prevLum[x - 1] + prevLum[x + 1] + nextLum[x - 1] + nextLum[x + 1]) * 0.10f
             val detail = cL - blur8
             val absD = abs(detail)
@@ -612,8 +647,8 @@ object HdrFusionProcessor {
             val idx = dstOffset + x
             val cp = currRow[x]
 
-            if (cL < 74f && absD < 13f) {
-                // Edge-preserving gentle smooth for flat dim wall/shadow grain (leaves real edges >= 13 crisp)
+            if (cL < smoothMaxLuma && absD < smoothMaxDiff) {
+                // Smooth only low-level flat dark shadow grain; real textures >= 6.5f or >= 64 luma stay untouched
                 val up = prevRow[x]
                 val dn = nextRow[x]
                 val lf = currRow[x - 1]
@@ -626,15 +661,20 @@ object HdrFusionProcessor {
                 val ng = ((up ushr 8 and 0xFF) + (dn ushr 8 and 0xFF) + (lf ushr 8 and 0xFF) + (rt ushr 8 and 0xFF)) * 0.25f
                 val nb = ((up and 0xFF) + (dn and 0xFF) + (lf and 0xFF) + (rt and 0xFF)) * 0.25f
 
-                // Blend 28% toward neighbor mean in flat dim areas -> cleaner walls with zero smear on edges
-                val r = (cr * 0.72f + nr * 0.28f).roundToInt().coerceIn(0, 255)
-                val g = (cg * 0.72f + ng * 0.28f).roundToInt().coerceIn(0, 255)
-                val b = (cb * 0.72f + nb * 0.28f).roundToInt().coerceIn(0, 255)
+                val r = (cr * smoothKeep + nr * smoothBlend).roundToInt().coerceIn(0, 255)
+                val g = (cg * smoothKeep + ng * smoothBlend).roundToInt().coerceIn(0, 255)
+                val b = (cb * smoothKeep + nb * smoothBlend).roundToInt().coerceIn(0, 255)
                 dstRow[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-            } else if (cL >= 52f && cL <= 232f && absD > noiseFloor && sharpenAmount > 0.01f) {
-                // Luma-gated sharpening: crisp midtone edges/text without adding shadow grain or bright-edge halos
+            } else if (cL >= 38f && cL <= 236f && absD > noiseFloor && sharpenAmount > 0.01f) {
+                // Anti-halo edge-clamped micro-sharpening: boosts real textures without bright outline rings
                 val effectiveDetail = (absD - noiseFloor) * (if (detail >= 0f) 1f else -1f)
-                val delta = (effectiveDetail * sharpenAmount).coerceIn(-22f, 22f).roundToInt()
+                val rawDelta = effectiveDetail * sharpenAmount
+                val minN = min(min(lL, rL), min(uL, dL))
+                val maxN = max(max(lL, rL), max(uL, dL))
+                val maxUp = ((maxN + 12f) - cL).coerceAtLeast(0f)
+                val maxDown = ((minN - 12f) - cL).coerceAtMost(0f)
+                val clampedDelta = rawDelta.coerceIn(maxDown, maxUp).coerceIn(-26f, 26f)
+                val delta = clampedDelta.roundToInt()
                 if (delta != 0) {
                     val r = (((cp ushr 16) and 0xFF) + delta).coerceIn(0, 255)
                     val g = (((cp ushr 8) and 0xFF) + delta).coerceIn(0, 255)

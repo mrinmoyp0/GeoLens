@@ -56,6 +56,7 @@ import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.location.MapTypeOption
 import com.gpsmapcamera.app.location.StampTemplate
 import com.gpsmapcamera.app.stamp.AspectRatioOption
+import com.gpsmapcamera.app.stamp.CaptureQualityMode
 import com.gpsmapcamera.app.stamp.PhotoResolutionOption
 import com.gpsmapcamera.app.stamp.StampCardRenderer
 import com.gpsmapcamera.app.stamp.StampConfig
@@ -287,15 +288,43 @@ fun SettingsScreen(
                 }
             }
 
+            SectionCard("Photo Clarity Engine") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CaptureQualityMode.entries.forEach { qMode ->
+                            ChoicePill(
+                                label = qMode.shortLabel,
+                                selected = config.captureQualityMode == qMode,
+                                onClick = { onUpdateConfig { it.copy(captureQualityMode = qMode) } },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    val desc = when (config.captureQualityMode) {
+                        CaptureQualityMode.PRO_MULTI_FRAME ->
+                            "Captures a multi-frame HQ burst (${perfProfile.burstFrameCount}x), aligns hand tremor at sub-pixel precision, suppresses noise without blur, and enhances fine textures."
+                        CaptureQualityMode.OEM_EXTENSIONS ->
+                            "Uses your phone's built-in Stock OEM Camera Extensions (AUTO/HDR) when supported on the selected lens, with automatic HQ fallback."
+                        CaptureQualityMode.FAST_HQ_STILL ->
+                            "Single-frame full STILL_CAPTURE HQ ISP with multi-scale clarity enhancement for minimal shutter wait."
+                    }
+                    Text(
+                        text = desc,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+
             SectionCard("HDR & Light Processing") {
                 ToggleRow("Smart HDR Photo & 10-bit Video HDR", config.hdrEnabled) { enabled ->
                     onUpdateConfig { it.copy(hdrEnabled = enabled) }
                 }
                 Text(
                     text = if (config.hdrEnabled) {
-                        "ON: Single-frame Smart HDR shadow/highlight recovery, bright light lift & crisp sharpening (zero slow blur) + 10-bit HLG Video HDR."
+                        "ON: Computational Smart HDR shadow/highlight recovery, strong multi-scale clarity & edge detail + 10-bit HLG Video HDR."
                     } else {
-                        "OFF: Fast natural light balance & clarity correction for bright, crisp photos."
+                        "OFF: True-color balance with crisp local clarity enhancement for sharp, natural daylight photos."
                     },
                     color = Color(0xFF94A3B8),
                     fontSize = 11.5.sp

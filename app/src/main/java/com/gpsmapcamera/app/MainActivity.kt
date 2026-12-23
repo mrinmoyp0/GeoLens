@@ -76,7 +76,8 @@ class MainActivity : ComponentActivity() {
                         videoResolution = config.videoResolution,
                         aspectRatio = config.aspectRatio,
                         videoFps = config.videoFps,
-                        hdrEnabled = config.hdrEnabled
+                        hdrEnabled = config.hdrEnabled,
+                        captureQualityMode = config.captureQualityMode
                     )
                 }
 

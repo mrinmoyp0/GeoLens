@@ -27,7 +27,6 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DynamicRange
-import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -37,6 +36,8 @@ import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -51,6 +52,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.stamp.AspectRatioOption
+import com.gpsmapcamera.app.stamp.CaptureQualityMode
 import com.gpsmapcamera.app.stamp.CapturedMediaResult
 import com.gpsmapcamera.app.stamp.PhotoResolutionOption
 import com.gpsmapcamera.app.stamp.PhotoStampProcessor
@@ -66,6 +68,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -73,6 +76,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -151,8 +155,14 @@ class NativeCameraController(private val context: Context) {
     private var aspectRatioSetting: AspectRatioOption = AspectRatioOption.RATIO_3_4
     private var videoFpsSetting: VideoFpsOption = VideoFpsOption.AUTO
     private var hdrSetting: Boolean = false
+    private var captureQualitySetting: CaptureQualityMode = CaptureQualityMode.PRO_MULTI_FRAME
 
     private val perfProfile: PerformanceProfile = DevicePerformanceTier.profile(context)
+
+    private var extensionsManager: ExtensionsManager? = null
+    private var activePhotoUsingExtensions: Boolean = false
+    private var activeExtensionLabel: String? = null
+    private val unsupportedExtensionLensIds = mutableSetOf<String>()
 
     private var hasProbedLenses = false
     private var backLenses: List<CameraLensProfile> = emptyList()
@@ -281,18 +291,21 @@ class NativeCameraController(private val context: Context) {
         videoResolution: VideoResolutionOption,
         aspectRatio: AspectRatioOption,
         videoFps: VideoFpsOption,
-        hdrEnabled: Boolean
+        hdrEnabled: Boolean,
+        captureQualityMode: CaptureQualityMode = CaptureQualityMode.PRO_MULTI_FRAME
     ) {
         val aspectChanged = aspectRatio != aspectRatioSetting
         val resChanged = photoResolution != photoResolutionSetting || videoResolution != videoResolutionSetting
         val fpsChanged = videoFps != videoFpsSetting && _state.value.captureMode == CaptureMode.VIDEO
         val hdrChanged = hdrEnabled != hdrSetting
+        val qualityChanged = captureQualityMode != captureQualitySetting
 
         photoResolutionSetting = photoResolution
         videoResolutionSetting = videoResolution
         aspectRatioSetting = aspectRatio
         videoFpsSetting = videoFps
         hdrSetting = hdrEnabled
+        captureQualitySetting = captureQualityMode
 
         _state.value = _state.value.copy(
             isHdrActive = hdrEnabled,
@@ -304,7 +317,8 @@ class NativeCameraController(private val context: Context) {
         )
 
         val needsRebind = resChanged || aspectChanged || fpsChanged ||
-            (hdrChanged && _state.value.captureMode == CaptureMode.VIDEO)
+            (qualityChanged && _state.value.captureMode == CaptureMode.PHOTO) ||
+            (hdrChanged && (_state.value.captureMode == CaptureMode.VIDEO || captureQualityMode == CaptureQualityMode.OEM_EXTENSIONS))
         if (needsRebind) {
             postRebindAfterLayout()
         }
@@ -347,6 +361,21 @@ class NativeCameraController(private val context: Context) {
         future.addListener({
             val provider = future.get()
             cameraProvider = provider
+
+            if (extensionsManager == null) {
+                runCatching {
+                    val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
+                    extFuture.addListener({
+                        extensionsManager = runCatching { extFuture.get() }.getOrNull()
+                        if (extensionsManager != null &&
+                            captureQualitySetting == CaptureQualityMode.OEM_EXTENSIONS &&
+                            _state.value.captureMode == CaptureMode.PHOTO
+                        ) {
+                            postRebindAfterLayout()
+                        }
+                    }, ContextCompat.getMainExecutor(context))
+                }
+            }
 
             if (hasProbedLenses) {
                 if (lifecycleOwnerRef === lifecycleOwner && previewViewRef === previewView) {
@@ -640,59 +669,88 @@ class NativeCameraController(private val context: Context) {
             0
         }
 
-        capture.takePicture(
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    val rawJpeg = try {
-                        PhotoStampProcessor.extractJpegBytes(image)
-                    } finally {
-                        runCatching { image.close() }
-                    }
+        val desiredBurstCount = when {
+            activePhotoUsingExtensions -> 1
+            config.captureQualityMode != CaptureQualityMode.PRO_MULTI_FRAME -> 1
+            _state.value.flashSetting == FlashSetting.ON -> 1
+            else -> perfProfile.burstFrameCount
+        }
 
-                    // Release shutter lock immediately after hardware frame acquisition so next shot is instant;
-                    // light/clarity post-processing & EXIF saving run asynchronously in background.
-                    _state.value = _state.value.copy(
-                        isCapturingPhoto = false,
-                        processingPhotoCount = _state.value.processingPhotoCount + 1,
-                        captureShutterCount = _state.value.captureShutterCount + 1L
-                    )
+        scope.launch {
+            val capturedFrames = ArrayList<ByteArray>(desiredBurstCount)
+            var firstError: Throwable? = null
 
-                    scope.launch {
-                        try {
-                            val result = photoSaveMutex.withLock {
-                                PhotoStampProcessor.processAndSaveBytes(
-                                    context = context,
-                                    jpegBytes = rawJpeg,
-                                    snapshot = stampedSnapshot,
-                                    mapBitmap = mapCopy,
-                                    config = config,
-                                    mirrorHorizontally = isFront,
-                                    targetAspectRatio = targetAspectRatio,
-                                    maxLongEdgePx = maxLongEdge
-                                )
-                            }
-                            onComplete(result)
-                        } finally {
-                            mapCopy?.recycle()
-                            _state.value = _state.value.copy(
-                                processingPhotoCount = (_state.value.processingPhotoCount - 1).coerceAtLeast(0)
-                            )
-                        }
-                    }
+            for (frameIdx in 0 until desiredBurstCount) {
+                val frameResult = captureSingleJpegBytes(capture)
+                frameResult.onSuccess { bytes ->
+                    capturedFrames.add(bytes)
+                }.onFailure { err ->
+                    if (firstError == null) firstError = err
                 }
-
-                override fun onError(exception: ImageCaptureException) {
-                    mapCopy?.recycle()
-                    _state.value = _state.value.copy(
-                        isCapturingPhoto = false,
-                        errorMessage = exception.localizedMessage ?: "Capture failed"
-                    )
-                    onComplete(Result.failure(exception))
-                }
+                if (capturedFrames.isEmpty()) break
             }
-        )
+
+            if (capturedFrames.isEmpty()) {
+                mapCopy?.recycle()
+                val failErr = firstError ?: IllegalStateException("Capture failed")
+                _state.value = _state.value.copy(
+                    isCapturingPhoto = false,
+                    errorMessage = failErr.localizedMessage ?: "Capture failed"
+                )
+                onComplete(Result.failure(failErr))
+                return@launch
+            }
+
+            // Release shutter lock immediately after burst acquisition; alignment, merge, clarity & stamp run off-UI
+            _state.value = _state.value.copy(
+                isCapturingPhoto = false,
+                processingPhotoCount = _state.value.processingPhotoCount + 1,
+                captureShutterCount = _state.value.captureShutterCount + 1L
+            )
+
+            try {
+                val result = photoSaveMutex.withLock {
+                    PhotoStampProcessor.processAndSaveBurst(
+                        context = context,
+                        burstFrames = capturedFrames,
+                        snapshot = stampedSnapshot,
+                        mapBitmap = mapCopy,
+                        config = config,
+                        mirrorHorizontally = isFront,
+                        targetAspectRatio = targetAspectRatio,
+                        maxLongEdgePx = maxLongEdge
+                    )
+                }
+                onComplete(result)
+            } finally {
+                mapCopy?.recycle()
+                _state.value = _state.value.copy(
+                    processingPhotoCount = (_state.value.processingPhotoCount - 1).coerceAtLeast(0)
+                )
+            }
+        }
     }
+
+    private suspend fun captureSingleJpegBytes(capture: ImageCapture): Result<ByteArray> =
+        suspendCancellableCoroutine { cont ->
+            capture.takePicture(
+                ContextCompat.getMainExecutor(context),
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        val rawJpeg = try {
+                            PhotoStampProcessor.extractJpegBytes(image)
+                        } finally {
+                            runCatching { image.close() }
+                        }
+                        if (cont.isActive) cont.resume(Result.success(rawJpeg))
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        if (cont.isActive) cont.resume(Result.failure(exception))
+                    }
+                }
+            )
+        }
 
     @SuppressLint("MissingPermission")
     fun toggleVideoRecording(
@@ -788,16 +846,46 @@ class NativeCameraController(private val context: Context) {
 
         val isFront = _state.value.lensFacing == CameraSelector.LENS_FACING_FRONT
         val targetProfile = if (isFront) frontLens else currentBackLens
-        val selector = resolveSelector(provider, isFront, targetProfile) ?: return
+        val baseSelector = resolveSelector(provider, isFront, targetProfile) ?: return
+
+        val mode = _state.value.captureMode
+        var effectiveSelector = baseSelector
+        var usingExtensions = false
+        var extTag: String? = null
+        val lensKey = targetProfile?.id ?: (if (isFront) "front" else "back_default")
+
+        if (mode == CaptureMode.PHOTO &&
+            captureQualitySetting == CaptureQualityMode.OEM_EXTENSIONS &&
+            lensKey !in unsupportedExtensionLensIds &&
+            (isFront || targetProfile?.physicalCameraId == null)
+        ) {
+            val em = extensionsManager
+            if (em != null) {
+                val chosenMode = when {
+                    hdrSetting && runCatching { em.isExtensionAvailable(baseSelector, ExtensionMode.HDR) }.getOrDefault(false) -> ExtensionMode.HDR
+                    runCatching { em.isExtensionAvailable(baseSelector, ExtensionMode.AUTO) }.getOrDefault(false) -> ExtensionMode.AUTO
+                    else -> ExtensionMode.NONE
+                }
+                if (chosenMode != ExtensionMode.NONE) {
+                    val extSel = runCatching { em.getExtensionEnabledCameraSelector(baseSelector, chosenMode) }.getOrNull()
+                    if (extSel != null) {
+                        effectiveSelector = extSel
+                        usingExtensions = true
+                        extTag = if (chosenMode == ExtensionMode.HDR) "OEM HDR" else "OEM AUTO"
+                    }
+                }
+            }
+        }
+        activePhotoUsingExtensions = usingExtensions
+        activeExtensionLabel = extTag
 
         val displayRot = previewView.display?.rotation ?: currentDisplayRotation
         currentDisplayRotation = displayRot
 
-        val mode = _state.value.captureMode
         if (mode == CaptureMode.VIDEO) {
             overlayManager.updateState(latestStampSnapshot, latestStampMapBitmap, latestStampConfig)
         }
-        val previewCamInfo = runCatching { provider.getCameraInfo(selector) }.getOrNull()
+        val previewCamInfo = runCatching { provider.getCameraInfo(effectiveSelector) }.getOrNull()
         val isWidePreview = !(mode == CaptureMode.PHOTO && !isWideAspectOption(aspectRatioSetting))
         val aspectStrategy = if (isWidePreview) {
             AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
@@ -833,11 +921,29 @@ class NativeCameraController(private val context: Context) {
 
         var boundResultFps: Range<Int>? = null
         val bound: Camera = try {
-            val res = bindUseCasesForMode(provider, owner, selector, preview, mode, previewCamInfo)
+            val res = bindUseCasesForMode(provider, owner, effectiveSelector, preview, mode, previewCamInfo, usingExtensions)
             boundResultFps = res.second
             res.first
         } catch (primaryBindErr: Throwable) {
-            if (!isFront && targetProfile?.physicalCameraId != null) {
+            if (usingExtensions) {
+                unsupportedExtensionLensIds.add(lensKey)
+                activePhotoUsingExtensions = false
+                activeExtensionLabel = null
+                provider.unbindAll()
+                val baseInfo = runCatching { provider.getCameraInfo(baseSelector) }.getOrNull()
+                try {
+                    val res = bindUseCasesForMode(provider, owner, baseSelector, preview, mode, baseInfo, useExtensions = false)
+                    boundResultFps = res.second
+                    res.first
+                } catch (_: Throwable) {
+                    val fallbackLens = if (isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.unbindAll()
+                    val fbInfo = runCatching { provider.getCameraInfo(fallbackLens) }.getOrNull()
+                    val res = bindUseCasesForMode(provider, owner, fallbackLens, preview, mode, fbInfo, useExtensions = false)
+                    boundResultFps = res.second
+                    res.first
+                }
+            } else if (!isFront && targetProfile?.physicalCameraId != null) {
                 // If this HAL/UseCase combination rejects direct physicalCameraId streaming,
                 // keep the telephoto selection active via parent logical camera zoom >= nominalZoom.
                 unsupportedPhysicalTeleIds.add(targetProfile.id)
@@ -985,7 +1091,7 @@ class NativeCameraController(private val context: Context) {
             exposureMinIndex = expRange.lower,
             exposureMaxIndex = expRange.upper,
             exposureStepEv = expState.exposureCompensationStep.toFloat(),
-            cameraServiceLabel = "Camera2 ($hwLevel)",
+            cameraServiceLabel = activeExtensionLabel?.let { "Camera2 ($hwLevel) • $it" } ?: "Camera2 ($hwLevel)",
             activeLens = active,
             activeLensLabel = active?.detailLabel ?: if (isFront) "Front" else "Primary"
         )
@@ -1011,14 +1117,60 @@ class NativeCameraController(private val context: Context) {
         }
     }
 
-    @OptIn(ExperimentalZeroShutterLag::class)
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyPhotoStillQualityHints(
+        builder: ImageCapture.Builder,
+        cameraInfo: CameraInfo?
+    ) {
+        val chars = cameraInfo?.let {
+            runCatching { Camera2Interop.getCameraCharacteristics(it) }.getOrNull()
+        } ?: return
+
+        @Suppress("DEPRECATION")
+        val ext = Camera2Interop.Extender(builder)
+        ext.setCaptureRequestOption(
+            CaptureRequest.CONTROL_CAPTURE_INTENT,
+            CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+        )
+
+        val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+        if (edgeModes != null && CameraMetadata.EDGE_MODE_HIGH_QUALITY in edgeModes) {
+            ext.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+        }
+
+        val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+        if (nrModes != null && CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in nrModes) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+            )
+        }
+
+        val abModes = chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
+        if (abModes != null && CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in abModes) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+            )
+        }
+
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        if (oisModes != null && CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+            )
+        }
+    }
+
     private fun bindUseCasesForMode(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
         selector: CameraSelector,
         preview: Preview,
         mode: CaptureMode,
-        cameraInfo: CameraInfo?
+        cameraInfo: CameraInfo?,
+        useExtensions: Boolean = false
     ): Pair<Camera, Range<Int>?> {
         val previewView = previewViewRef
         return if (mode == CaptureMode.PHOTO) {
@@ -1031,31 +1183,31 @@ class NativeCameraController(private val context: Context) {
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                 )
             }
-            val photoAspectStrategy = if (isWideAspectOption(aspectRatioSetting)) {
-                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-            } else {
-                AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-            }
+            // Capture native 4:3 full-sensor resolution even for 9:16/1:1/Full framing, then crop cleanly
+            // after multi-frame alignment so 16:9 pre-binning never throws away sensor clarity.
             val photoResSelector = ResolutionSelector.Builder()
-                .setAspectRatioStrategy(photoAspectStrategy)
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(strategy)
                 .build()
 
-            val zslSupported = perfProfile.allowZsl &&
-                (cameraInfo?.let { runCatching { it.isZslSupported }.getOrDefault(false) } == true)
-            val preferredCaptureMode = if (zslSupported) {
-                ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-            } else {
-                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            val preferredCaptureMode = when {
+                useExtensions -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                captureQualitySetting == CaptureQualityMode.FAST_HQ_STILL -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                captureQualitySetting == CaptureQualityMode.PRO_MULTI_FRAME && perfProfile.burstFrameCount > 1 ->
+                    ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                else -> ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
             }
 
             fun bindPhotoCapture(captureModeConst: Int): Camera {
-                val imgCap = ImageCapture.Builder()
+                val imgBuilder = ImageCapture.Builder()
                     .setCaptureMode(captureModeConst)
-                    .setJpegQuality(97)
+                    .setJpegQuality(98)
                     .setResolutionSelector(photoResSelector)
                     .setTargetRotation(currentPhysicalRotation)
-                    .build()
+                if (!useExtensions) {
+                    applyPhotoStillQualityHints(imgBuilder, cameraInfo)
+                }
+                val imgCap = imgBuilder.build()
                 imageCaptureUseCase = imgCap
 
                 val groupBuilder = UseCaseGroup.Builder()
@@ -1065,14 +1217,10 @@ class NativeCameraController(private val context: Context) {
                 return provider.bindToLifecycle(owner, selector, groupBuilder.build())
             }
 
-            val boundCam = if (zslSupported) {
-                try {
-                    bindPhotoCapture(preferredCaptureMode)
-                } catch (_: Throwable) {
-                    provider.unbindAll()
-                    bindPhotoCapture(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                }
-            } else {
+            val boundCam = try {
+                bindPhotoCapture(preferredCaptureMode)
+            } catch (_: Throwable) {
+                provider.unbindAll()
                 bindPhotoCapture(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             }
             boundCam to null

@@ -5,7 +5,9 @@ import android.graphics.Color
 import android.util.Range
 import com.google.common.truth.Truth.assertThat
 import com.gpsmapcamera.app.stamp.AspectRatioOption
+import com.gpsmapcamera.app.stamp.CaptureQualityMode
 import com.gpsmapcamera.app.stamp.HdrFusionProcessor
+import com.gpsmapcamera.app.stamp.MultiFrameFusionEngine
 import com.gpsmapcamera.app.stamp.PhotoStampProcessor
 import com.gpsmapcamera.app.stamp.StampConfig
 import com.gpsmapcamera.app.stamp.VideoFpsOption
@@ -275,6 +277,7 @@ class FeaturePipelineTest {
         assertThat(lowBudget.previewMaxHeight169).isEqualTo(720)
         assertThat(lowBudget.maxPhotoLongEdgeOnMaxSetting).isEqualTo(4096)
         assertThat(lowBudget.allowZsl).isFalse()
+        assertThat(lowBudget.burstFrameCount).isEqualTo(1)
 
         val midRange = DevicePerformanceTier.fromDeviceMetrics(
             isLowRamDevice = false,
@@ -287,6 +290,7 @@ class FeaturePipelineTest {
         assertThat(midRange.previewMaxWidth169).isEqualTo(1600)
         assertThat(midRange.allowZsl).isTrue()
         assertThat(midRange.maxPhotoLongEdgeOnMaxSetting).isEqualTo(0)
+        assertThat(midRange.burstFrameCount).isEqualTo(2)
 
         val flagship = DevicePerformanceTier.fromDeviceMetrics(
             isLowRamDevice = false,
@@ -300,5 +304,119 @@ class FeaturePipelineTest {
         assertThat(flagship.previewMaxHeight169).isEqualTo(1080)
         assertThat(flagship.allowZsl).isTrue()
         assertThat(flagship.maxPhotoLongEdgeOnMaxSetting).isEqualTo(0)
+        assertThat(flagship.burstFrameCount).isEqualTo(3)
+        assertThat(StampConfig().captureQualityMode).isEqualTo(CaptureQualityMode.PRO_MULTI_FRAME)
+    }
+
+    @Test
+    fun `multi-frame burst alignment merges shifted noisy frames cleanly and rejects moving ghost pixels`() {
+        val w = 64
+        val h = 64
+        // Stationary 2D scene with bright architectural rectangle (locks alignment on both X & Y axes)
+        val baseScene = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val baseVal = if (x in 28..50 && y in 16..46) 180 else 110
+                baseScene[y * w + x] = Color.rgb(baseVal, baseVal, baseVal)
+            }
+        }
+
+        // Deterministic independent sensor noise per frame (~[-12..+12])
+        val rng0 = java.util.Random(101L)
+        val rng1 = java.util.Random(202L)
+        val rng2 = java.util.Random(303L)
+
+        // Frame 0 (ref): independent sensor shot noise
+        val frame0 = IntArray(w * h)
+        // Frame 1: hand shake shifted (-2, -1) with independent shot noise
+        val frame1 = IntArray(w * h)
+        // Frame 2: hand shake shifted (+1, +2) with independent shot noise + moving red ghost block
+        val frame2 = IntArray(w * h)
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val n0 = rng0.nextInt(25) - 12
+                val v0 = (Color.red(baseScene[y * w + x]) + n0).coerceIn(0, 255)
+                frame0[y * w + x] = Color.rgb(v0, v0, v0)
+
+                val sx1 = (x + 2).coerceIn(0, w - 1)
+                val sy1 = (y + 1).coerceIn(0, h - 1)
+                val n1 = rng1.nextInt(25) - 12
+                val v1 = (Color.red(baseScene[sy1 * w + sx1]) + n1).coerceIn(0, 255)
+                frame1[y * w + x] = Color.rgb(v1, v1, v1)
+
+                val sx2 = (x - 1).coerceIn(0, w - 1)
+                val sy2 = (y - 2).coerceIn(0, h - 1)
+                val isGhostBlock = x in 2..7 && y in 2..7
+                frame2[y * w + x] = if (isGhostBlock) {
+                    Color.rgb(245, 30, 30)
+                } else {
+                    val n2 = rng2.nextInt(25) - 12
+                    val v2 = (Color.red(baseScene[sy2 * w + sx2]) + n2).coerceIn(0, 255)
+                    Color.rgb(v2, v2, v2)
+                }
+            }
+        }
+
+        val merged = MultiFrameFusionEngine.alignAndMergePixels(listOf(frame0, frame1, frame2), w, h)
+
+        // Flat background region: multi-frame alignment cuts independent shot noise substantially vs frame0 alone
+        var refAbsErr = 0.0
+        var mergedAbsErr = 0.0
+        var cnt = 0
+        for (y in 18 until 44) {
+            for (x in 8 until 24) {
+                refAbsErr += kotlin.math.abs(Color.green(frame0[y * w + x]) - 110)
+                mergedAbsErr += kotlin.math.abs(Color.green(merged[y * w + x]) - 110)
+                cnt++
+            }
+        }
+        val refMeanErr = refAbsErr / cnt
+        val mergedMeanErr = mergedAbsErr / cnt
+        assertThat(mergedMeanErr).isLessThan(refMeanErr * 0.72)
+
+        // Stationary 2D corner edge at x=27 -> x=28 stays razor sharp
+        assertThat(Color.green(merged[30 * w + 28]) - Color.green(merged[30 * w + 27])).isGreaterThan(55)
+        // Stationary horizontal top edge at y=15 -> y=16 stays sharp
+        assertThat(Color.green(merged[16 * w + 38]) - Color.green(merged[15 * w + 38])).isGreaterThan(55)
+
+        // Moving red ghost block from frame2 is completely rejected at reference position (5, 5)
+        val ghostSpot = merged[5 * w + 5]
+        assertThat(Color.red(ghostSpot) - Color.green(ghostSpot)).isLessThan(8)
+    }
+
+    @Test
+    fun `brighter midtone wall texture gets crisp multi-scale clarity without smearing wood door details`() {
+        val w = 32
+        val h = 32
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                pixels[y * w + x] = when {
+                    // Well-lit beige indoor wall (~180 luma, >58% brightness where v1.5.1 previously disabled clarity)
+                    y < 16 -> if (x % 2 == 0) Color.rgb(186, 182, 152) else Color.rgb(174, 170, 142)
+                    // Textured brown wood door (~76 luma)
+                    else -> if (x % 3 == 0) Color.rgb(106, 68, 48) else Color.rgb(92, 58, 40)
+                }
+            }
+        }
+
+        val outMulti = HdrFusionProcessor.enhancePixels(
+            pixels,
+            w,
+            h,
+            hdrEnabled = true,
+            multiFrameMerged = true
+        )
+
+        // Wall micro-texture contrast is sharper (>= input 12 diff), NOT faded or washed out!
+        val wallHigh = Color.green(outMulti[8 * w + 16])
+        val wallLow = Color.green(outMulti[8 * w + 17])
+        assertThat(wallHigh - wallLow).isAtLeast(12)
+
+        // Wood door texture remains sharp and un-smeared
+        val doorHigh = Color.red(outMulti[24 * w + 15])
+        val doorLow = Color.red(outMulti[24 * w + 16])
+        assertThat(doorHigh - doorLow).isAtLeast(14)
     }
 }

@@ -20,7 +20,8 @@ data class PerformanceProfile(
     val allowZsl: Boolean,
     val galleryMaxBitmapEdge: Int,
     val settingsPreviewWidth: Int,
-    val settingsPreviewHeight: Int
+    val settingsPreviewHeight: Int,
+    val burstFrameCount: Int
 )
 
 /**
@@ -85,7 +86,8 @@ object DevicePerformanceTier {
                 allowZsl = !isLowRamDevice && totalRamMb > 3200L && maxHeapMb > 256L,
                 galleryMaxBitmapEdge = 1440,
                 settingsPreviewWidth = 720,
-                settingsPreviewHeight = 280
+                settingsPreviewHeight = 280,
+                burstFrameCount = 1
             )
             PerformanceClass.STANDARD -> PerformanceProfile(
                 tier = PerformanceClass.STANDARD,
@@ -97,7 +99,8 @@ object DevicePerformanceTier {
                 allowZsl = true,
                 galleryMaxBitmapEdge = 1920,
                 settingsPreviewWidth = 900,
-                settingsPreviewHeight = 350
+                settingsPreviewHeight = 350,
+                burstFrameCount = 2
             )
             PerformanceClass.HIGH -> PerformanceProfile(
                 tier = PerformanceClass.HIGH,
@@ -109,7 +112,8 @@ object DevicePerformanceTier {
                 allowZsl = true,
                 galleryMaxBitmapEdge = 2048,
                 settingsPreviewWidth = 1080,
-                settingsPreviewHeight = 420
+                settingsPreviewHeight = 420,
+                burstFrameCount = 3
             )
         }
     }
