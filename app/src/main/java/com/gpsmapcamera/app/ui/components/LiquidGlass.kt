@@ -6,8 +6,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -22,17 +20,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared Apple iOS 26-inspired Liquid Glass tokens, water-like springs, and specular surface helpers.
+ * Shared Apple iOS 26-inspired Liquid Glass tokens, water-like springs, and zero-draw-alloc specular surface helpers.
  */
 object LiquidGlassTokens {
     val AccentGold = Color(0xFFFFD60A)
@@ -54,8 +54,25 @@ object LiquidGlassTokens {
     val GoldBorderMid = Color(0x66FFD60A)
     val GoldBorderBottom = Color(0x85FFB800)
 
-    val CardGlassTop = Color(0x9E19202C)
-    val CardGlassBottom = Color(0x8C0E131C)
+    val DefaultBaseFillColors = listOf(
+        GlassBaseTop.copy(alpha = 0.56f),
+        GlassBaseMid.copy(alpha = 0.43f),
+        GlassBaseBottom.copy(alpha = 0.51f)
+    )
+    val DefaultGoldFillColors = listOf(GoldGlassTop, GoldGlassMid, GoldGlassBottom)
+    val DefaultBaseBorderColors = listOf(SpecularBorderLight, SpecularBorderMid, SpecularBorderBottom)
+    val DefaultGoldBorderColors = listOf(GoldBorderTop, GoldBorderMid, GoldBorderBottom)
+
+    val BaseSheenStops = arrayOf(
+        0.0f to Color.White.copy(alpha = 0.13f),
+        0.44f to Color.White.copy(alpha = 0.03f),
+        1.0f to Color.Transparent
+    )
+    val GoldSheenStops = arrayOf(
+        0.0f to Color.White.copy(alpha = 0.18f),
+        0.44f to Color.White.copy(alpha = 0.03f),
+        1.0f to Color.Transparent
+    )
 
     fun <T> flowSpring(): AnimationSpec<T> = spring(
         dampingRatio = 0.70f,
@@ -75,7 +92,8 @@ object LiquidGlassTokens {
 
 /**
  * Applies multi-layered translucent Liquid Glass styling with smooth [highlightAmount] (0..1)
- * morphing, upper specular sheen, and directional bright-edge glass rim stroke.
+ * morphing, upper specular sheen, and directional bright-edge glass rim stroke using
+ * [drawWithCache] so steady-state draws allocate zero Brush/List objects per frame.
  */
 fun Modifier.liquidGlass(
     shape: Shape = RoundedCornerShape(99.dp),
@@ -84,61 +102,75 @@ fun Modifier.liquidGlass(
     tintColor: Color? = null,
     borderWidth: Dp = 0.9.dp,
     surfaceAlphaScale: Float = 1f
-): Modifier = composed {
+): Modifier {
     val t = highlightAmount.coerceIn(0f, 1f)
     val scale = surfaceAlphaScale.coerceAtLeast(0f)
 
-    val baseTop = LiquidGlassTokens.GlassBaseTop.copy(alpha = (0.56f * scale).coerceIn(0f, 1f))
-    val baseMid = LiquidGlassTokens.GlassBaseMid.copy(alpha = (0.43f * scale).coerceIn(0f, 1f))
-    val baseBot = LiquidGlassTokens.GlassBaseBottom.copy(alpha = (0.51f * scale).coerceIn(0f, 1f))
-
-    val fillColors = if (tintColor != null) {
-        val tintTop = tintColor.copy(alpha = (0.34f * scale).coerceIn(0f, 1f))
-        val tintMid = tintColor.copy(alpha = (0.18f * scale).coerceIn(0f, 1f))
-        val tintBot = tintColor.copy(alpha = (0.26f * scale).coerceIn(0f, 1f))
-        listOf(
-            lerp(tintTop, LiquidGlassTokens.GoldGlassTop, t),
-            lerp(tintMid, LiquidGlassTokens.GoldGlassMid, t),
-            lerp(tintBot, LiquidGlassTokens.GoldGlassBottom, t)
-        )
-    } else {
-        listOf(
-            lerp(baseTop, LiquidGlassTokens.GoldGlassTop, t),
-            lerp(baseMid, LiquidGlassTokens.GoldGlassMid, t),
-            lerp(baseBot, LiquidGlassTokens.GoldGlassBottom, t)
-        )
-    }
-
-    val borderColors = if (tintColor != null) {
-        listOf(
-            lerp(tintColor.copy(alpha = 0.85f), LiquidGlassTokens.GoldBorderTop, t),
-            lerp(tintColor.copy(alpha = 0.30f), LiquidGlassTokens.GoldBorderMid, t),
-            lerp(tintColor.copy(alpha = 0.55f), LiquidGlassTokens.GoldBorderBottom, t)
-        )
-    } else {
-        listOf(
-            lerp(LiquidGlassTokens.SpecularBorderLight, LiquidGlassTokens.GoldBorderTop, t),
-            lerp(LiquidGlassTokens.SpecularBorderMid, LiquidGlassTokens.GoldBorderMid, t),
-            lerp(LiquidGlassTokens.SpecularBorderBottom, LiquidGlassTokens.GoldBorderBottom, t)
-        )
-    }
-
-    val sheenTopAlpha = 0.13f + 0.05f * t
-
-    this
+    return this
         .clip(shape)
-        .background(Brush.verticalGradient(colors = fillColors))
-        .drawWithContent {
-            drawContent()
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.0f to Color.White.copy(alpha = sheenTopAlpha),
+        .drawWithCache {
+            val fillColors = when {
+                tintColor != null -> {
+                    val tintTop = tintColor.copy(alpha = (0.34f * scale).coerceIn(0f, 1f))
+                    val tintMid = tintColor.copy(alpha = (0.18f * scale).coerceIn(0f, 1f))
+                    val tintBot = tintColor.copy(alpha = (0.26f * scale).coerceIn(0f, 1f))
+                    listOf(
+                        lerp(tintTop, LiquidGlassTokens.GoldGlassTop, t),
+                        lerp(tintMid, LiquidGlassTokens.GoldGlassMid, t),
+                        lerp(tintBot, LiquidGlassTokens.GoldGlassBottom, t)
+                    )
+                }
+                scale == 1f && t == 0f -> LiquidGlassTokens.DefaultBaseFillColors
+                scale == 1f && t == 1f -> LiquidGlassTokens.DefaultGoldFillColors
+                else -> {
+                    val baseTop = LiquidGlassTokens.GlassBaseTop.copy(alpha = (0.56f * scale).coerceIn(0f, 1f))
+                    val baseMid = LiquidGlassTokens.GlassBaseMid.copy(alpha = (0.43f * scale).coerceIn(0f, 1f))
+                    val baseBot = LiquidGlassTokens.GlassBaseBottom.copy(alpha = (0.51f * scale).coerceIn(0f, 1f))
+                    listOf(
+                        lerp(baseTop, LiquidGlassTokens.GoldGlassTop, t),
+                        lerp(baseMid, LiquidGlassTokens.GoldGlassMid, t),
+                        lerp(baseBot, LiquidGlassTokens.GoldGlassBottom, t)
+                    )
+                }
+            }
+
+            val borderColors = when {
+                tintColor != null -> listOf(
+                    lerp(tintColor.copy(alpha = 0.85f), LiquidGlassTokens.GoldBorderTop, t),
+                    lerp(tintColor.copy(alpha = 0.30f), LiquidGlassTokens.GoldBorderMid, t),
+                    lerp(tintColor.copy(alpha = 0.55f), LiquidGlassTokens.GoldBorderBottom, t)
+                )
+                t == 0f -> LiquidGlassTokens.DefaultBaseBorderColors
+                t == 1f -> LiquidGlassTokens.DefaultGoldBorderColors
+                else -> listOf(
+                    lerp(LiquidGlassTokens.SpecularBorderLight, LiquidGlassTokens.GoldBorderTop, t),
+                    lerp(LiquidGlassTokens.SpecularBorderMid, LiquidGlassTokens.GoldBorderMid, t),
+                    lerp(LiquidGlassTokens.SpecularBorderBottom, LiquidGlassTokens.GoldBorderBottom, t)
+                )
+            }
+
+            val fillBrush = Brush.verticalGradient(colors = fillColors)
+            val sheenBrush = when (t) {
+                0f -> Brush.verticalGradient(*LiquidGlassTokens.BaseSheenStops)
+                1f -> Brush.verticalGradient(*LiquidGlassTokens.GoldSheenStops)
+                else -> Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.13f + 0.05f * t),
                     0.44f to Color.White.copy(alpha = 0.03f),
                     1.0f to Color.Transparent
                 )
-            )
+            }
+            val borderBrush = Brush.linearGradient(colors = borderColors)
+            val outline = shape.createOutline(size, layoutDirection, this)
+            // Outer half of stroke is clipped cleanly by .clip(shape), leaving exact [borderWidth] inside
+            val stroke = Stroke(width = (borderWidth.toPx() * 2f).coerceAtLeast(1f))
+
+            onDrawWithContent {
+                drawRect(brush = fillBrush)
+                drawContent()
+                drawRect(brush = sheenBrush)
+                drawOutline(outline = outline, brush = borderBrush, style = stroke)
+            }
         }
-        .border(width = borderWidth, brush = Brush.linearGradient(colors = borderColors), shape = shape)
 }
 
 /**

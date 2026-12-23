@@ -68,6 +68,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,9 +152,15 @@ class NativeCameraController(private val context: Context) {
     private var videoFpsSetting: VideoFpsOption = VideoFpsOption.AUTO
     private var hdrSetting: Boolean = false
 
+    private val perfProfile: PerformanceProfile = DevicePerformanceTier.profile(context)
+
+    private var hasProbedLenses = false
     private var backLenses: List<CameraLensProfile> = emptyList()
     private var frontLens: CameraLensProfile? = null
     private var currentBackLens: CameraLensProfile? = null
+    private var latestStampSnapshot: LocationSnapshot = LocationSnapshot()
+    private var latestStampMapBitmap: Bitmap? = null
+    private var latestStampConfig: StampConfig = StampConfig()
     private var pendingHardwareZoom: Float = 1f
     @Volatile
     private var targetEffectiveZoom: Float = 1f
@@ -261,7 +268,12 @@ class NativeCameraController(private val context: Context) {
     }
 
     fun updateStampState(snapshot: LocationSnapshot, mapBitmap: Bitmap?, config: StampConfig) {
-        overlayManager.updateState(snapshot, mapBitmap, config)
+        latestStampSnapshot = snapshot
+        latestStampMapBitmap = mapBitmap
+        latestStampConfig = config
+        if (_state.value.captureMode == CaptureMode.VIDEO || activeRecording != null) {
+            overlayManager.updateState(snapshot, mapBitmap, config)
+        }
     }
 
     fun updateCaptureSettings(
@@ -314,6 +326,15 @@ class NativeCameraController(private val context: Context) {
     private fun isWideAspectOption(option: AspectRatioOption): Boolean =
         option == AspectRatioOption.RATIO_9_16 || option == AspectRatioOption.FULL
 
+    fun unbindPreviewWhenHidden() {
+        deferredZoomJob?.cancel()
+        if (_state.value.isRecording || _state.value.isCapturingPhoto) return
+        previewViewRef = null
+        lifecycleOwnerRef = null
+        boundCamera = null
+        cameraProvider?.unbindAll()
+    }
+
     fun bind(lifecycleOwner: LifecycleOwner, previewView: PreviewView) {
         lifecycleOwnerRef = lifecycleOwner
         previewViewRef = previewView
@@ -326,45 +347,64 @@ class NativeCameraController(private val context: Context) {
         future.addListener({
             val provider = future.get()
             cameraProvider = provider
-            val (detectedBack, detectedFront) = CameraLensClassifier.probeDeviceLenses(context, provider)
-            val primaryMaxZoom = detectedBack.firstOrNull { it.role == LensRole.PRIMARY }?.maxHardwareZoom ?: 10f
-            val sanitizedBack = detectedBack.map { lens ->
-                if (lens.role == LensRole.TELEPHOTO && lens.id in unsupportedPhysicalTeleIds) {
-                    lens.copy(
-                        physicalCameraId = null,
-                        isVirtualZoomStop = true,
-                        minHardwareZoom = 1.0f,
-                        maxHardwareZoom = primaryMaxZoom.coerceAtLeast(lens.nominalZoom)
-                    )
-                } else {
-                    lens
+
+            if (hasProbedLenses) {
+                if (lifecycleOwnerRef === lifecycleOwner && previewViewRef === previewView) {
+                    previewView.post {
+                        syncDisplayRotation()
+                        rebind()
+                    }
                 }
+                return@addListener
             }
-            backLenses = sanitizedBack
-            frontLens = detectedFront
-            if (currentBackLens == null) {
-                currentBackLens = sanitizedBack.firstOrNull { it.role == LensRole.PRIMARY }
-                    ?: sanitizedBack.firstOrNull()
-                targetEffectiveZoom = currentBackLens?.nominalZoom ?: 1f
-            } else {
-                currentBackLens = sanitizedBack.firstOrNull { it.id == currentBackLens?.id }
-                    ?: sanitizedBack.firstOrNull { it.role == LensRole.PRIMARY }
-            }
-            val globalMin = sanitizedBack.minOfOrNull { minOf(it.nominalZoom, it.minHardwareZoom) } ?: 1f
-            val globalMax = sanitizedBack.maxOfOrNull {
-                if (it.isVirtualZoomStop) it.maxHardwareZoom else it.nominalZoom * it.maxHardwareZoom
-            }?.coerceAtLeast(4f) ?: 4f
 
-            _state.value = _state.value.copy(
-                backLenses = sanitizedBack,
-                activeLens = currentBackLens,
-                globalMinZoom = globalMin,
-                globalMaxZoom = globalMax
-            )
+            scope.launch {
+                val (detectedBack, detectedFront) = withContext(Dispatchers.Default) {
+                    CameraLensClassifier.probeDeviceLenses(context, provider)
+                }
+                val primaryMaxZoom = detectedBack.firstOrNull { it.role == LensRole.PRIMARY }?.maxHardwareZoom ?: 10f
+                val sanitizedBack = detectedBack.map { lens ->
+                    if (lens.role == LensRole.TELEPHOTO && lens.id in unsupportedPhysicalTeleIds) {
+                        lens.copy(
+                            physicalCameraId = null,
+                            isVirtualZoomStop = true,
+                            minHardwareZoom = 1.0f,
+                            maxHardwareZoom = primaryMaxZoom.coerceAtLeast(lens.nominalZoom)
+                        )
+                    } else {
+                        lens
+                    }
+                }
+                backLenses = sanitizedBack
+                frontLens = detectedFront
+                hasProbedLenses = true
 
-            previewView.post {
-                syncDisplayRotation()
-                rebind()
+                if (currentBackLens == null) {
+                    currentBackLens = sanitizedBack.firstOrNull { it.role == LensRole.PRIMARY }
+                        ?: sanitizedBack.firstOrNull()
+                    targetEffectiveZoom = currentBackLens?.nominalZoom ?: 1f
+                } else {
+                    currentBackLens = sanitizedBack.firstOrNull { it.id == currentBackLens?.id }
+                        ?: sanitizedBack.firstOrNull { it.role == LensRole.PRIMARY }
+                }
+                val globalMin = sanitizedBack.minOfOrNull { minOf(it.nominalZoom, it.minHardwareZoom) } ?: 1f
+                val globalMax = sanitizedBack.maxOfOrNull {
+                    if (it.isVirtualZoomStop) it.maxHardwareZoom else it.nominalZoom * it.maxHardwareZoom
+                }?.coerceAtLeast(4f) ?: 4f
+
+                _state.value = _state.value.copy(
+                    backLenses = sanitizedBack,
+                    activeLens = currentBackLens,
+                    globalMinZoom = globalMin,
+                    globalMaxZoom = globalMax
+                )
+
+                if (lifecycleOwnerRef === lifecycleOwner && previewViewRef === previewView) {
+                    previewView.post {
+                        syncDisplayRotation()
+                        rebind()
+                    }
+                }
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -594,6 +634,12 @@ class NativeCameraController(private val context: Context) {
             runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
         }
 
+        val maxLongEdge = if (config.photoResolution == PhotoResolutionOption.MAX) {
+            perfProfile.maxPhotoLongEdgeOnMaxSetting
+        } else {
+            0
+        }
+
         capture.takePicture(
             ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageCapturedCallback() {
@@ -622,7 +668,8 @@ class NativeCameraController(private val context: Context) {
                                     mapBitmap = mapCopy,
                                     config = config,
                                     mirrorHorizontally = isFront,
-                                    targetAspectRatio = targetAspectRatio
+                                    targetAspectRatio = targetAspectRatio,
+                                    maxLongEdgePx = maxLongEdge
                                 )
                             }
                             onComplete(result)
@@ -747,14 +794,29 @@ class NativeCameraController(private val context: Context) {
         currentDisplayRotation = displayRot
 
         val mode = _state.value.captureMode
+        if (mode == CaptureMode.VIDEO) {
+            overlayManager.updateState(latestStampSnapshot, latestStampMapBitmap, latestStampConfig)
+        }
         val previewCamInfo = runCatching { provider.getCameraInfo(selector) }.getOrNull()
-        val aspectStrategy = if (mode == CaptureMode.PHOTO && !isWideAspectOption(aspectRatioSetting)) {
-            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-        } else {
+        val isWidePreview = !(mode == CaptureMode.PHOTO && !isWideAspectOption(aspectRatioSetting))
+        val aspectStrategy = if (isWidePreview) {
             AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        } else {
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        }
+        val previewTargetSize = if (isWidePreview) {
+            Size(perfProfile.previewMaxWidth169, perfProfile.previewMaxHeight169)
+        } else {
+            Size(perfProfile.previewMaxWidth43, perfProfile.previewMaxHeight43)
         }
         val previewResolutionSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(aspectStrategy)
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    previewTargetSize,
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                )
+            )
             .build()
 
         val previewBuilder = Preview.Builder()
@@ -979,7 +1041,8 @@ class NativeCameraController(private val context: Context) {
                 .setResolutionStrategy(strategy)
                 .build()
 
-            val zslSupported = cameraInfo?.let { runCatching { it.isZslSupported }.getOrDefault(false) } == true
+            val zslSupported = perfProfile.allowZsl &&
+                (cameraInfo?.let { runCatching { it.isZslSupported }.getOrDefault(false) } == true)
             val preferredCaptureMode = if (zslSupported) {
                 ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
             } else {
@@ -1088,10 +1151,14 @@ class NativeCameraController(private val context: Context) {
             var boundCameraOut: Camera? = null
             var activeRangeOut: Range<Int>? = desiredFpsRange
             var lastError: Throwable? = null
+            var isFirstAttempt = true
             for ((fpsOpt, dynRange, withOverlay) in attemptCombinations) {
                 val vidCap = buildVideoCapture(fpsOpt, dynRange)
                 try {
-                    provider.unbindAll()
+                    if (!isFirstAttempt) {
+                        provider.unbindAll()
+                    }
+                    isFirstAttempt = false
                     val cam = bindVideo(vidCap, withOverlay)
                     videoCaptureUseCase = vidCap
                     activeRangeOut = fpsOpt

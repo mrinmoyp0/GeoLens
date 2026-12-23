@@ -31,6 +31,8 @@ class VideoOverlayEffectManager(
     @Volatile
     private var latestMapBitmap: Bitmap? = null
 
+    private var lastSourceMapBitmap: Bitmap? = null
+
     @Volatile
     private var latestConfig: StampConfig = StampConfig()
 
@@ -43,13 +45,14 @@ class VideoOverlayEffectManager(
     private var lastMirroring: Boolean = false
 
     fun updateState(snapshot: LocationSnapshot, mapBitmap: Bitmap?, config: StampConfig) {
-        val mapCopy = if (mapBitmap != null && !mapBitmap.isRecycled) {
-            mapBitmap.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            null
+        if (mapBitmap == null || mapBitmap.isRecycled) {
+            lastSourceMapBitmap = null
+            latestMapBitmap = null
+        } else if (mapBitmap !== lastSourceMapBitmap) {
+            lastSourceMapBitmap = mapBitmap
+            latestMapBitmap = runCatching { mapBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
         }
         latestSnapshot = snapshot
-        latestMapBitmap = mapCopy
         latestConfig = config
         dirty = true
     }

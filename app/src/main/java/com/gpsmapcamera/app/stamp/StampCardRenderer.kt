@@ -28,6 +28,29 @@ import kotlin.math.roundToInt
  */
 object StampCardRenderer {
 
+    private val boldTypeface by lazy { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+    private val normalTypeface by lazy { Typeface.create(Typeface.DEFAULT, Typeface.NORMAL) }
+    private val monoBoldTypeface by lazy { Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) }
+
+    private class PaintBank {
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val coordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val mapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val mapMatrix = Matrix()
+        val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    }
+
+    private val threadPaints = ThreadLocal.withInitial { PaintBank() }
+
     data class DrawnBounds(
         val cardRect: RectF,
         val mapRect: RectF?
@@ -41,6 +64,7 @@ object StampCardRenderer {
         mapBitmap: Bitmap?,
         config: StampConfig
     ): DrawnBounds {
+        val bank = threadPaints.get() ?: PaintBank()
         val shortEdge = min(frameWidth, frameHeight).toFloat().coerceAtLeast(320f)
         val scale = (shortEdge / 1080f).coerceIn(0.45f, 4.5f)
 
@@ -60,25 +84,25 @@ object StampCardRenderer {
         val mutedTextColor = if (isLight) Color.rgb(71, 85, 105) else Color.rgb(156, 176, 204)
         val accentColor = if (isLight) Color.rgb(2, 132, 199) else Color.rgb(56, 189, 248)
 
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        val titlePaint = bank.titlePaint.apply {
             color = primaryTextColor
             textSize = 31f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = boldTypeface
         }
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        val bodyPaint = bank.bodyPaint.apply {
             color = secondaryTextColor
             textSize = 23.5f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            typeface = normalTypeface
         }
-        val coordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        val coordPaint = bank.coordPaint.apply {
             color = accentColor
             textSize = 23f * scale
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = monoBoldTypeface
         }
-        val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        val metaPaint = bank.metaPaint.apply {
             color = mutedTextColor
             textSize = 20.5f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            typeface = normalTypeface
         }
 
         val titleText = if (snapshot.hasCoordinates) {
@@ -93,10 +117,10 @@ object StampCardRenderer {
             else -> "WAIT"
         }
 
-        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val badgeTextPaint = bank.badgeTextPaint.apply {
             color = if (snapshot.hasCoordinates) Color.rgb(16, 185, 129) else Color.rgb(245, 158, 11)
             textSize = 19f * scale
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = boldTypeface
         }
         val badgePadH = 12f * scale
         val badgeW = badgeTextPaint.measureText(badgeText) + badgePadH * 2f + 16f * scale
@@ -179,11 +203,10 @@ object StampCardRenderer {
             StampTemplate.MINIMAL_BAR -> Color.argb(70, 255, 255, 255)
         }
 
-        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+        val cardPaint = bank.cardPaint.apply { color = bgColor }
         canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardPaint)
 
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val borderPaint = bank.borderPaint.apply {
             color = borderColor
             strokeWidth = max(1.5f, 2f * scale)
         }
@@ -196,7 +219,7 @@ object StampCardRenderer {
             cardRect.left + 9f * scale,
             cardRect.bottom - 14f * scale
         )
-        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
+        val accentPaint = bank.accentPaint.apply { color = accentColor }
         canvas.drawRoundRect(accentBar, 4f * scale, 4f * scale, accentPaint)
 
         // Left Map Thumbnail
@@ -206,7 +229,7 @@ object StampCardRenderer {
             val mapLeft = cardRect.left + innerPad
             val mRect = RectF(mapLeft, mapTop, mapLeft + mapSize, mapTop + mapSize)
             drawnMapRect = mRect
-            drawMapThumbnail(canvas, mRect, mapBitmap, cornerRadius * 0.65f, scale, isLight)
+            drawMapThumbnail(canvas, mRect, mapBitmap, cornerRadius * 0.65f, scale, isLight, bank)
         }
 
         // Right text column
@@ -226,12 +249,12 @@ object StampCardRenderer {
             cardRect.right - innerPad,
             curY + badgeH
         )
-        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val badgeBgPaint = bank.badgeBgPaint.apply {
             color = if (isLight) Color.argb(30, 16, 185, 129) else Color.argb(42, 16, 185, 129)
         }
         canvas.drawRoundRect(badgeRect, badgeH / 2f, badgeH / 2f, badgeBgPaint)
         val dotColor = if (snapshot.hasCoordinates) Color.rgb(16, 185, 129) else Color.rgb(245, 158, 11)
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
+        val dotPaint = bank.dotPaint.apply { color = dotColor }
         canvas.drawCircle(badgeRect.left + badgePadH, badgeRect.centerY(), 4.5f * scale, dotPaint)
         val fm = badgeTextPaint.fontMetrics
         val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f
@@ -256,34 +279,34 @@ object StampCardRenderer {
         bitmap: Bitmap?,
         radius: Float,
         scale: Float,
-        isLight: Boolean
+        isLight: Boolean,
+        bank: PaintBank
     ) {
         if (bitmap != null && !bitmap.isRecycled) {
             val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            val matrix = Matrix().apply {
-                val sx = rect.width() / bitmap.width.toFloat()
-                val sy = rect.height() / bitmap.height.toFloat()
+            val sx = rect.width() / bitmap.width.toFloat()
+            val sy = rect.height() / bitmap.height.toFloat()
+            bank.mapMatrix.apply {
+                reset()
                 setScale(sx, sy)
                 postTranslate(rect.left, rect.top)
             }
-            shader.setLocalMatrix(matrix)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                this.shader = shader
-            }
+            shader.setLocalMatrix(bank.mapMatrix)
+            val paint = bank.mapPaint.apply { this.shader = shader }
             canvas.drawRoundRect(rect, radius, radius, paint)
+            paint.shader = null
         } else {
-            val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val placeholder = bank.placeholderPaint.apply {
                 color = if (isLight) Color.rgb(226, 232, 240) else Color.rgb(18, 30, 50)
             }
             canvas.drawRoundRect(rect, radius, radius, placeholder)
-            val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(234, 67, 53) }
+            val pinPaint = bank.placeholderPaint.apply { color = Color.rgb(234, 67, 53) }
             canvas.drawCircle(rect.centerX(), rect.centerY(), 14f * scale, pinPaint)
-            val inner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            val inner = bank.placeholderPaint.apply { color = Color.WHITE }
             canvas.drawCircle(rect.centerX(), rect.centerY(), 5.5f * scale, inner)
         }
 
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
+        val stroke = bank.strokePaint.apply {
             color = if (isLight) Color.argb(130, 100, 116, 139) else Color.argb(140, 255, 255, 255)
             strokeWidth = max(1f, 2f * scale)
         }

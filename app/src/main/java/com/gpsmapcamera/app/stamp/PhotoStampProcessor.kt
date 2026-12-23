@@ -10,18 +10,22 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.provider.MediaStore
 import androidx.camera.core.ImageProxy
 import androidx.exifinterface.media.ExifInterface
 import com.gpsmapcamera.app.location.LocationSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -37,6 +41,21 @@ data class CapturedMediaResult(
  * burns the bottom GPS Map card via [StampCardRenderer], writes EXIF GPS metadata, and saves to MediaStore.
  */
 object PhotoStampProcessor {
+
+    // Low-contention serial photo worker running below UI/Camera priority so low-end SoCs stay responsive
+    private val photoWorkerDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread {
+            runCatching {
+                Process.setThreadPriority(
+                    Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE
+                )
+            }
+            runnable.run()
+        }.apply {
+            name = "GeoLensPhotoWorker"
+            isDaemon = true
+        }
+    }.asCoroutineDispatcher()
 
     suspend fun processAndSave(
         context: Context,
@@ -74,14 +93,18 @@ object PhotoStampProcessor {
         mapBitmap: Bitmap?,
         config: StampConfig,
         mirrorHorizontally: Boolean = false,
-        targetAspectRatio: Float? = null
-    ): Result<CapturedMediaResult> = withContext(Dispatchers.Default) {
+        targetAspectRatio: Float? = null,
+        maxLongEdgePx: Int = 0
+    ): Result<CapturedMediaResult> = withContext(photoWorkerDispatcher) {
         var uprightBitmap: Bitmap? = null
         var stampedBitmap: Bitmap? = null
         var tempFile: File? = null
         try {
-            val rawUpright = decodeUprightBitmapFromBytes(jpegBytes, mirrorHorizontally, maxLongEdgePx = 0)
-                ?: return@withContext Result.failure(IllegalStateException("Failed to decode captured JPEG"))
+            val rawUpright = decodeUprightBitmapFromBytes(
+                jpegBytes = jpegBytes,
+                mirrorHorizontally = mirrorHorizontally,
+                maxLongEdgePx = maxLongEdgePx
+            ) ?: return@withContext Result.failure(IllegalStateException("Failed to decode captured JPEG"))
             uprightBitmap = rawUpright
 
             val cropped = cropToAspectRatioIfNeeded(rawUpright, targetAspectRatio)
@@ -111,8 +134,8 @@ object PhotoStampProcessor {
                 val displayName = "GEOLENS_IMG_${SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date(snapshot.timestampMillis))}.jpg"
                 val outFile = File.createTempFile("gps_stamp_", ".jpg", context.cacheDir)
                 tempFile = outFile
-                FileOutputStream(outFile).use { fos ->
-                    enhanced.compress(Bitmap.CompressFormat.JPEG, 97, fos)
+                BufferedOutputStream(FileOutputStream(outFile), 64 * 1024).use { bos ->
+                    enhanced.compress(Bitmap.CompressFormat.JPEG, 97, bos)
                 }
 
                 ExifMetadataWriter.writeToJpeg(outFile, snapshot)
@@ -150,7 +173,10 @@ object PhotoStampProcessor {
             ExifInterface.ORIENTATION_NORMAL
         )
 
-        val opts = BitmapFactory.Options()
+        val opts = BitmapFactory.Options().apply {
+            inMutable = true
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         if (maxLongEdgePx > 0) {
             opts.inJustDecodeBounds = true
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
@@ -239,7 +265,11 @@ object PhotoStampProcessor {
         }
 
         val transformed = if (matrix.isIdentity) {
-            source.copy(Bitmap.Config.ARGB_8888, true)
+            if (source.isMutable && source.config == Bitmap.Config.ARGB_8888) {
+                source
+            } else {
+                source.copy(Bitmap.Config.ARGB_8888, true)
+            }
         } else {
             val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
             if (rotated.isMutable && rotated.config == Bitmap.Config.ARGB_8888) {

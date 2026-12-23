@@ -70,10 +70,13 @@ object CoordinateFormatter {
         return "${directions[idx]} ${normalized.roundToInt()}°"
     }
 
+    private val timestampFormatter = ThreadLocal.withInitial {
+        SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US)
+    }
+
     fun formatTimestamp(millis: Long, timeZone: TimeZone = TimeZone.getDefault()): String {
-        val sdf = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US).apply {
-            this.timeZone = timeZone
-        }
+        val sdf = timestampFormatter.get() ?: SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.US)
+        sdf.timeZone = timeZone
         val offsetMin = timeZone.getOffset(millis) / 60_000
         val sign = if (offsetMin >= 0) "+" else "-"
         val absMin = abs(offsetMin)

@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.MapView
@@ -65,17 +67,20 @@ import com.gpsmapcamera.app.location.CoordinateFormatter
 import com.gpsmapcamera.app.location.LocationSnapshot
 import com.gpsmapcamera.app.location.MapTypeOption
 import com.gpsmapcamera.app.stamp.StampConfig
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocationDetailsSheet(
-    snapshot: LocationSnapshot,
-    mapBitmap: Bitmap?,
+    snapshotFlow: StateFlow<LocationSnapshot>,
+    mapBitmapFlow: StateFlow<Bitmap?>,
     config: StampConfig,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val snapshot by snapshotFlow.collectAsStateWithLifecycle()
+    val mapBitmap by mapBitmapFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val hasManifestGoogleKey = BuildConfig.MAPS_API_KEY.isNotBlank()
 
@@ -127,6 +132,7 @@ fun LocationDetailsSheet(
                     .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val validMapBitmap = mapBitmap?.takeIf { !it.isRecycled }
                 if (hasManifestGoogleKey && snapshot.hasCoordinates) {
                     EmbeddedGoogleMap(
                         latitude = snapshot.latitude!!,
@@ -134,9 +140,9 @@ fun LocationDetailsSheet(
                         title = snapshot.address.title,
                         mapType = config.mapType
                     )
-                } else if (mapBitmap != null && !mapBitmap.isRecycled) {
+                } else if (validMapBitmap != null) {
                     Image(
-                        bitmap = mapBitmap.asImageBitmap(),
+                        bitmap = validMapBitmap.asImageBitmap(),
                         contentDescription = "Map Preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

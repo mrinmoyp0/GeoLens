@@ -33,6 +33,8 @@ import com.gpsmapcamera.app.ui.screens.GalleryScreen
 import com.gpsmapcamera.app.ui.screens.SettingsScreen
 import com.gpsmapcamera.app.ui.theme.GpsMapCameraTheme
 import android.os.Bundle
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 
 private enum class AppRoute {
     CAMERA,
@@ -61,8 +63,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             GpsMapCameraTheme {
                 val config by prefsRepo.config.collectAsStateWithLifecycle()
-                val snapshot by locationEngine.snapshot.collectAsStateWithLifecycle()
-                val mapBitmap by locationEngine.mapBitmap.collectAsStateWithLifecycle()
                 val cameraState by cameraController.state.collectAsStateWithLifecycle()
 
                 var route by remember { mutableStateOf(AppRoute.CAMERA) }
@@ -80,8 +80,17 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                LaunchedEffect(snapshot, mapBitmap, config) {
-                    cameraController.updateStampState(snapshot, mapBitmap, config)
+                // Forward live GPS & map updates to video overlay in coroutines without forcing root Compose recomposition
+                LaunchedEffect(Unit) {
+                    combine(
+                        locationEngine.snapshot,
+                        locationEngine.mapBitmap,
+                        prefsRepo.config
+                    ) { snap, bmp, cfg ->
+                        Triple(snap, bmp, cfg)
+                    }.collectLatest { (snap, bmp, cfg) ->
+                        cameraController.updateStampState(snap, bmp, cfg)
+                    }
                 }
 
                 DisposableEffect(Unit) {
@@ -98,8 +107,8 @@ class MainActivity : ComponentActivity() {
                 AnimatedContent(
                     targetState = route,
                     transitionSpec = {
-                        (fadeIn(animationSpec = tween(240)) + scaleIn(initialScale = 0.96f, animationSpec = tween(260)))
-                            .togetherWith(fadeOut(animationSpec = tween(180)) + scaleOut(targetScale = 0.97f, animationSpec = tween(200)))
+                        (fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(240)))
+                            .togetherWith(fadeOut(animationSpec = tween(160)) + scaleOut(targetScale = 0.97f, animationSpec = tween(180)))
                     },
                     label = "routeTransition"
                 ) { activeRoute ->
@@ -108,8 +117,8 @@ class MainActivity : ComponentActivity() {
                             CameraScreen(
                                 cameraController = cameraController,
                                 cameraState = cameraState,
-                                snapshot = snapshot,
-                                mapBitmap = mapBitmap,
+                                snapshotFlow = locationEngine.snapshot,
+                                mapBitmapFlow = locationEngine.mapBitmap,
                                 config = config,
                                 lastCaptured = lastCaptured,
                                 onPermissionsGranted = { locationEngine.start() },
@@ -161,8 +170,8 @@ class MainActivity : ComponentActivity() {
                         AppRoute.SETTINGS -> {
                             SettingsScreen(
                                 config = config,
-                                snapshot = snapshot,
-                                mapBitmap = mapBitmap,
+                                snapshotFlow = locationEngine.snapshot,
+                                mapBitmapFlow = locationEngine.mapBitmap,
                                 onUpdateConfig = { prefsRepo.update(it) },
                                 onBack = { route = AppRoute.CAMERA }
                             )

@@ -6,12 +6,18 @@
 
 ## Download APK
 
-> **Latest Release (`v1.5.1`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.6.0`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.5.1`
+### What's New in `v1.6.0`
+- **All-Device Performance Optimization & R8 Shrunk APK (~3.94 MB):** Enabled release R8 minification and resource shrinking (shrinking APK size from ~17.3 MB to ~3.94 MB for faster cold starts, smaller RAM footprint, and optimized Compose/Kotlin execution on both flagships like Galaxy S23 and budget phones).
+- **Zero-Recomposition Camera Viewfinder Architecture:** Isolated `snapshotFlow` & `mapBitmapFlow` updates solely to `LiveBottomGpsStampCard` and `LocationDetailsSheet`, throttled compass sensor math (`~150ms` / `>= 3.0°` circular delta), pooled `SimpleDateFormat` + `StampCardRenderer` paints, eliminated per-frame `LiquidGlass` gradient allocations via `drawWithCache`, and deferred UI animations (`rotationZ`, shutter curtain flash, `LiquidModeSwitcher`, `LensStopDots`) to Layout/Layer phases.
+- **Adaptive Hardware Preview & Camera Pipeline Efficiency (`DevicePerformanceTier`):** Caps `Preview` stream resolution cleanly per device tier (`720p` on low-RAM/4-core devices up to `1080p` on flagships — leaving Photo/Video capture at full selected resolution!), caches Camera2 lens probing off the Main Thread, unbinds hidden preview when inside Settings/Gallery, and eliminates redundant per-second video overlay bitmap copies.
+- **Faster Background Photo Processing & Low-RAM Safeguards:** Hoisted `HdrFusionProcessor` grid lookups outside per-pixel loops and batched 256-row `setPixels` JNI calls, eliminated duplicate full-res immutable bitmap copies when EXIF orientation is normal, capped ultra-high megapixel `MAX` decodes safely at `4096px` on low-RAM devices, and ran post-processing on a dedicated background-priority serial worker (`GeoLensPhotoWorker`) so UI and viewfinder stay responsive.
+
+### Previously in `v1.5.1`
 - **Highlight-Safe Mixed-Lighting Tone Mapping (`HdrFusionProcessor`):** Prevents blown-out screens, lamps, and bright backdrops by capping global exposure gain in bright mixed scenes, tapering highlight lift smoothly, protecting local bright regions, and guarding peak RGB channel headroom.
 - **Warm True-to-Scene Color Balance:** Preserves the camera's calibrated white balance instead of applying gray-world blue shifts over warm indoor lighting.
 - **Anchored Deep Blacks & Cleaner Dim Shadows:** Keeps black hardware and deep shadows rich instead of lifted grey, applies gentle edge-preserving 4-neighbor smoothing on flat dim shadow walls to reduce grain amplification, and gates 8-neighbor sharpening to midtones.

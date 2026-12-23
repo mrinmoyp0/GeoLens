@@ -260,4 +260,45 @@ class FeaturePipelineTest {
         val avgDiff = sumDiff.toFloat() / count
         assertThat(avgDiff).isLessThan(6.5f)
     }
+
+    @Test
+    fun `device performance tier scales preview resolution, ZSL, and max photo cap by hardware class`() {
+        val lowBudget = DevicePerformanceTier.fromDeviceMetrics(
+            isLowRamDevice = false,
+            totalRamMb = 3072L,
+            maxHeapMb = 256L,
+            sdkInt = 30,
+            cpuCores = 4
+        )
+        assertThat(lowBudget.tier).isEqualTo(PerformanceClass.LOW)
+        assertThat(lowBudget.previewMaxWidth169).isEqualTo(1280)
+        assertThat(lowBudget.previewMaxHeight169).isEqualTo(720)
+        assertThat(lowBudget.maxPhotoLongEdgeOnMaxSetting).isEqualTo(4096)
+        assertThat(lowBudget.allowZsl).isFalse()
+
+        val midRange = DevicePerformanceTier.fromDeviceMetrics(
+            isLowRamDevice = false,
+            totalRamMb = 6144L,
+            maxHeapMb = 512L,
+            sdkInt = 33,
+            cpuCores = 8
+        )
+        assertThat(midRange.tier).isEqualTo(PerformanceClass.STANDARD)
+        assertThat(midRange.previewMaxWidth169).isEqualTo(1600)
+        assertThat(midRange.allowZsl).isTrue()
+        assertThat(midRange.maxPhotoLongEdgeOnMaxSetting).isEqualTo(0)
+
+        val flagship = DevicePerformanceTier.fromDeviceMetrics(
+            isLowRamDevice = false,
+            totalRamMb = 8192L,
+            maxHeapMb = 512L,
+            sdkInt = 35,
+            cpuCores = 8
+        )
+        assertThat(flagship.tier).isEqualTo(PerformanceClass.HIGH)
+        assertThat(flagship.previewMaxWidth169).isEqualTo(1920)
+        assertThat(flagship.previewMaxHeight169).isEqualTo(1080)
+        assertThat(flagship.allowZsl).isTrue()
+        assertThat(flagship.maxPhotoLongEdgeOnMaxSetting).isEqualTo(0)
+    }
 }

@@ -101,7 +101,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -125,6 +125,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gpsmapcamera.app.camera.CameraLensClassifier
 import com.gpsmapcamera.app.camera.CameraLensProfile
 import com.gpsmapcamera.app.camera.CameraUiState
@@ -147,6 +148,7 @@ import com.gpsmapcamera.app.ui.components.liquidGlass
 import com.gpsmapcamera.app.ui.components.liquidPressClickable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
@@ -211,8 +213,8 @@ internal fun computePortraitViewfinderFrame(
 fun CameraScreen(
     cameraController: NativeCameraController,
     cameraState: CameraUiState,
-    snapshot: LocationSnapshot,
-    mapBitmap: Bitmap?,
+    snapshotFlow: StateFlow<LocationSnapshot>,
+    mapBitmapFlow: StateFlow<Bitmap?>,
     config: StampConfig,
     lastCaptured: CapturedMediaResult?,
     onPermissionsGranted: () -> Unit,
@@ -268,10 +270,11 @@ fun CameraScreen(
         val raw = (cameraState.displayRotationDegrees - cameraState.physicalRotationDegrees + 360) % 360
         if (raw > 180) raw - 360f else raw.toFloat()
     }
-    val animatedIconRotation by animateFloatAsState(
+    val rotationState = animateFloatAsState(
         targetValue = relativeDeltaDeg,
         label = "hudIconRotation"
     )
+    val rotationProvider: () -> Float = remember(rotationState) { { rotationState.value } }
 
     val galleryThumb by produceState<Bitmap?>(initialValue = null, lastCaptured?.uri) {
         val captured = lastCaptured ?: return@produceState
@@ -355,6 +358,7 @@ fun CameraScreen(
         cameraController.bind(lifecycleOwner, previewView)
         onDispose {
             cameraController.stopOrientationTracking()
+            cameraController.unbindPreviewWhenHidden()
         }
     }
 
@@ -445,14 +449,17 @@ fun CameraScreen(
                         .clipToBounds()
                 )
 
-                // Crisp instant shutter curtain pulse right when exposure frame locks
-                if (shutterBlinkAlpha.value > 0.005f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.White.copy(alpha = shutterBlinkAlpha.value))
-                    )
-                }
+                // Crisp instant shutter curtain pulse right when exposure frame locks (draw-phase only)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val a = shutterBlinkAlpha.value
+                            if (a > 0.005f) {
+                                drawRect(Color.White, alpha = a)
+                            }
+                        }
+                )
 
                 // Apple-style Tap-to-Focus Reticle + Interactive Vertical Exposure Control Slider
                 focusTapOffset?.let { pos ->
@@ -520,7 +527,7 @@ fun CameraScreen(
                 ) {
                     GlassIconClusterItem(
                         onClick = onOpenSettings,
-                        rotationDeg = animatedIconRotation
+                        rotationProvider = rotationProvider
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
@@ -543,7 +550,7 @@ fun CameraScreen(
                             tint = LiquidGlassTokens.AccentSky,
                             modifier = Modifier
                                 .size(17.dp)
-                                .rotate(animatedIconRotation)
+                                .graphicsLayer { rotationZ = rotationProvider() }
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -625,7 +632,7 @@ fun CameraScreen(
                                 tint = flashTint,
                                 modifier = Modifier
                                     .size(19.dp)
-                                    .rotate(animatedIconRotation)
+                                    .graphicsLayer { rotationZ = rotationProvider() }
                             )
                         }
                     }
@@ -681,9 +688,9 @@ fun CameraScreen(
                         }
                     }
 
-                    BottomGpsStampCard(
-                        snapshot = snapshot,
-                        mapBitmap = mapBitmap,
+                    LiveBottomGpsStampCard(
+                        snapshotFlow = snapshotFlow,
+                        mapBitmapFlow = mapBitmapFlow,
                         config = config,
                         compact = true,
                         onCardClick = { showLocationSheet = true },
@@ -730,7 +737,7 @@ fun CameraScreen(
             ) {
                 FlipLensButton(
                     enabled = !cameraState.isRecording,
-                    iconRotation = animatedIconRotation
+                    rotationProvider = rotationProvider
                 ) { cameraController.toggleLens() }
 
                 LiquidModeSwitcher(
@@ -744,21 +751,21 @@ fun CameraScreen(
                     cameraState = cameraState,
                     onCapturePhoto = {
                         cameraController.capturePhoto(
-                            snapshot = snapshot,
-                            mapBitmap = mapBitmap,
+                            snapshot = snapshotFlow.value,
+                            mapBitmap = mapBitmapFlow.value,
                             config = config,
                             targetAspectRatio = measuredPhotoTargetAspect,
                             onComplete = onMediaCaptured
                         )
                     },
-                    onToggleVideo = { cameraController.toggleVideoRecording(snapshot, onMediaCaptured) }
+                    onToggleVideo = { cameraController.toggleVideoRecording(snapshotFlow.value, onMediaCaptured) }
                 )
 
                 GalleryThumbButton(
                     galleryThumb = galleryThumb,
                     lastCaptured = lastCaptured,
                     enabled = !cameraState.isRecording,
-                    iconRotation = animatedIconRotation,
+                    rotationProvider = rotationProvider,
                     onClick = onOpenGallery
                 )
             }
@@ -799,7 +806,7 @@ fun CameraScreen(
                 animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
                 label = "portraitFrameH"
             )
-            val animTopOffset by animateDpAsState(
+            val animTopOffsetState = animateDpAsState(
                 targetValue = frame.topOffsetDp.dp,
                 animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
                 label = "portraitTopOffset"
@@ -813,7 +820,7 @@ fun CameraScreen(
             interactivePreviewBox(
                 Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = animTopOffset)
+                    .offset { IntOffset(0, animTopOffsetState.value.roundToPx()) }
                     .size(width = animFrameW, height = animFrameH),
                 animBezelRadius,
                 isFullScreenAspect,
@@ -843,9 +850,9 @@ fun CameraScreen(
 
                 // In 3:4 & 1:1 modes, card tucks inside bottom of framed viewfinder
                 if (!frame.isFullWidthOverlayMode) {
-                    BottomGpsStampCard(
-                        snapshot = snapshot,
-                        mapBitmap = mapBitmap,
+                    LiveBottomGpsStampCard(
+                        snapshotFlow = snapshotFlow,
+                        mapBitmapFlow = mapBitmapFlow,
                         config = config,
                         compact = false,
                         onCardClick = { showLocationSheet = true },
@@ -890,7 +897,7 @@ fun CameraScreen(
                             GlassIconClusterItem(
                                 onClick = { cameraController.cycleFlash() },
                                 highlighted = cameraState.flashSetting != FlashSetting.OFF,
-                                rotationDeg = animatedIconRotation
+                                rotationProvider = rotationProvider
                             ) {
                                 AnimatedContent(
                                     targetState = cameraState.flashSetting,
@@ -970,7 +977,7 @@ fun CameraScreen(
                                 tint = LiquidGlassTokens.AccentSky,
                                 modifier = Modifier
                                     .size(13.dp)
-                                    .rotate(animatedIconRotation)
+                                    .graphicsLayer { rotationZ = rotationProvider() }
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             AnimatedContent(
@@ -994,7 +1001,7 @@ fun CameraScreen(
 
                         GlassIconClusterItem(
                             onClick = onOpenSettings,
-                            rotationDeg = animatedIconRotation
+                            rotationProvider = rotationProvider
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Settings,
@@ -1055,9 +1062,9 @@ fun CameraScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (frame.isFullWidthOverlayMode) {
-                    BottomGpsStampCard(
-                        snapshot = snapshot,
-                        mapBitmap = mapBitmap,
+                    LiveBottomGpsStampCard(
+                        snapshotFlow = snapshotFlow,
+                        mapBitmapFlow = mapBitmapFlow,
                         config = config,
                         compact = false,
                         onCardClick = { showLocationSheet = true },
@@ -1105,25 +1112,25 @@ fun CameraScreen(
                         galleryThumb = galleryThumb,
                         lastCaptured = lastCaptured,
                         enabled = !cameraState.isRecording,
-                        iconRotation = animatedIconRotation,
+                        rotationProvider = rotationProvider,
                         onClick = onOpenGallery
                     )
                     ShutterButton(
                         cameraState = cameraState,
                         onCapturePhoto = {
                             cameraController.capturePhoto(
-                                snapshot = snapshot,
-                                mapBitmap = mapBitmap,
+                                snapshot = snapshotFlow.value,
+                                mapBitmap = mapBitmapFlow.value,
                                 config = config,
                                 targetAspectRatio = measuredPhotoTargetAspect,
                                 onComplete = onMediaCaptured
                             )
                         },
-                        onToggleVideo = { cameraController.toggleVideoRecording(snapshot, onMediaCaptured) }
+                        onToggleVideo = { cameraController.toggleVideoRecording(snapshotFlow.value, onMediaCaptured) }
                     )
                     FlipLensButton(
                         enabled = !cameraState.isRecording,
-                        iconRotation = animatedIconRotation
+                        rotationProvider = rotationProvider
                     ) { cameraController.toggleLens() }
                 }
             }
@@ -1132,13 +1139,40 @@ fun CameraScreen(
 
     if (showLocationSheet) {
         LocationDetailsSheet(
-            snapshot = snapshot,
-            mapBitmap = mapBitmap,
+            snapshotFlow = snapshotFlow,
+            mapBitmapFlow = mapBitmapFlow,
             config = config,
             onRefresh = onRefreshLocation,
             onDismiss = { showLocationSheet = false }
         )
     }
+}
+
+/**
+ * Isolates high-frequency 1 Hz timestamp & compass recompositions solely to the bottom card
+ * so the camera viewfinder and surrounding HUD never recompose on GPS/clock ticks.
+ */
+@Composable
+private fun LiveBottomGpsStampCard(
+    snapshotFlow: StateFlow<LocationSnapshot>,
+    mapBitmapFlow: StateFlow<Bitmap?>,
+    config: StampConfig,
+    compact: Boolean,
+    onCardClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val snapshot by snapshotFlow.collectAsStateWithLifecycle()
+    val mapBitmap by mapBitmapFlow.collectAsStateWithLifecycle()
+    BottomGpsStampCard(
+        snapshot = snapshot,
+        mapBitmap = mapBitmap,
+        config = config,
+        onCardClick = onCardClick,
+        onRefreshClick = onRefreshClick,
+        modifier = modifier,
+        compact = compact
+    )
 }
 
 /**
@@ -1202,7 +1236,7 @@ private fun HudControlPill(
 private fun GlassIconClusterItem(
     onClick: () -> Unit,
     highlighted: Boolean = false,
-    rotationDeg: Float = 0f,
+    rotationProvider: () -> Float = { 0f },
     content: @Composable () -> Unit
 ) {
     val highlightFrac by animateFloatAsState(
@@ -1215,7 +1249,7 @@ private fun GlassIconClusterItem(
             .size(28.dp)
             .clip(CircleShape)
             .liquidPressClickable(onClick = onClick)
-            .rotate(rotationDeg),
+            .graphicsLayer { rotationZ = rotationProvider() },
         contentAlignment = Alignment.Center
     ) {
         if (highlightFrac > 0.01f) {
@@ -1709,40 +1743,43 @@ private fun LensStopDots(
     val slotSize = 34.dp
     val baseOrb = 30.dp
     val clampedIdx = selectedStopIndex.coerceIn(0, (stops.size - 1).coerceAtLeast(0))
-    val animIdx by animateFloatAsState(
+    val animIdxState = animateFloatAsState(
         targetValue = clampedIdx.toFloat(),
         animationSpec = LiquidGlassTokens.flowSpring(),
         label = "slidingLensOrbIndex"
     )
-    // Droplet stretch factor: zero at rest on a stop, peaks mid-glide between lens stops
-    val stretchFrac = (sin(PI * abs(animIdx - animIdx.roundToInt()))).toFloat().coerceIn(0f, 1f)
 
     if (stops.isEmpty()) return
 
-    val orbMajor = baseOrb * (1f + 0.24f * stretchFrac)
-    val orbMinor = baseOrb * (1f - 0.09f * stretchFrac)
-
     Box {
-        // Layer 1: Flowing golden Liquid Glass droplet orb gliding across lens slots
-        if (reversed) {
-            val topOffset = slotSize * animIdx + (slotSize - orbMajor) / 2f
-            val startOffset = (slotSize - orbMinor) / 2f
-            Box(
-                modifier = Modifier
-                    .offset(x = startOffset, y = topOffset)
-                    .size(width = orbMinor, height = orbMajor)
-                    .liquidGlass(shape = CircleShape, highlighted = true, borderWidth = 1.dp)
-            )
-        } else {
-            val leftOffset = slotSize * animIdx + (slotSize - orbMajor) / 2f
-            val topOffset = (slotSize - orbMinor) / 2f
-            Box(
-                modifier = Modifier
-                    .offset(x = leftOffset, y = topOffset)
-                    .size(width = orbMajor, height = orbMinor)
-                    .liquidGlass(shape = CircleShape, highlighted = true, borderWidth = 1.dp)
-            )
-        }
+        // Layer 1: Flowing golden Liquid Glass droplet orb gliding across lens slots (layout/layer phase only)
+        Box(
+            modifier = Modifier
+                .offset {
+                    val idx = animIdxState.value
+                    val slotPx = slotSize.toPx()
+                    val orbPx = baseOrb.toPx()
+                    val centerPad = (slotPx - orbPx) / 2f
+                    if (reversed) {
+                        IntOffset(centerPad.roundToInt(), (slotPx * idx + centerPad).roundToInt())
+                    } else {
+                        IntOffset((slotPx * idx + centerPad).roundToInt(), centerPad.roundToInt())
+                    }
+                }
+                .size(baseOrb)
+                .graphicsLayer {
+                    val idx = animIdxState.value
+                    val stretchFrac = (sin(PI * abs(idx - idx.roundToInt()))).toFloat().coerceIn(0f, 1f)
+                    if (reversed) {
+                        scaleX = 1f - 0.09f * stretchFrac
+                        scaleY = 1f + 0.24f * stretchFrac
+                    } else {
+                        scaleX = 1f + 0.24f * stretchFrac
+                        scaleY = 1f - 0.09f * stretchFrac
+                    }
+                }
+                .liquidGlass(shape = CircleShape, highlighted = true, borderWidth = 1.dp)
+        )
 
         // Layer 2: Fixed lens stop touch cells on top
         val cellContent: @Composable () -> Unit = {
@@ -1861,20 +1898,15 @@ private fun LiquidModeSwitcher(
     vertical: Boolean,
     onSelectMode: (CaptureMode) -> Unit
 ) {
-    val slideFraction by animateFloatAsState(
+    val slideFractionState = animateFloatAsState(
         targetValue = if (captureMode == CaptureMode.VIDEO) 1f else 0f,
         animationSpec = LiquidGlassTokens.flowSpring(),
         label = "modeGlassSlide"
     )
-    val stretch = sin(PI * slideFraction.coerceIn(0f, 1f)).toFloat()
 
     if (vertical) {
         val slotW = 74.dp
         val slotH = 32.dp
-        val dropletH = slotH * (1f + 0.18f * stretch)
-        val dropletW = slotW * (1f - 0.08f * stretch)
-        val offsetY = slotH * slideFraction + (slotH - dropletH) / 2f
-        val offsetX = (slotW - dropletW) / 2f
 
         Box(
             modifier = Modifier
@@ -1886,11 +1918,18 @@ private fun LiquidModeSwitcher(
                     .width(slotW)
                     .height(slotH * 2)
             ) {
-                // Sliding Liquid Glass droplet behind labels
+                // Sliding Liquid Glass droplet behind labels (layout/layer phase only)
                 Box(
                     modifier = Modifier
-                        .offset(x = offsetX, y = offsetY)
-                        .size(width = dropletW, height = dropletH)
+                        .offset {
+                            IntOffset(0, (slotH.toPx() * slideFractionState.value).roundToInt())
+                        }
+                        .size(width = slotW, height = slotH)
+                        .graphicsLayer {
+                            val stretch = sin(PI * slideFractionState.value.coerceIn(0f, 1f)).toFloat()
+                            scaleX = 1f - 0.08f * stretch
+                            scaleY = 1f + 0.18f * stretch
+                        }
                         .liquidGlass(
                             shape = RoundedCornerShape(99.dp),
                             highlighted = true,
@@ -1933,10 +1972,6 @@ private fun LiquidModeSwitcher(
     } else {
         val slotW = 84.dp
         val slotH = 32.dp
-        val dropletW = slotW * (1f + 0.16f * stretch)
-        val dropletH = slotH * (1f - 0.10f * stretch)
-        val offsetX = slotW * slideFraction + (slotW - dropletW) / 2f
-        val offsetY = (slotH - dropletH) / 2f
 
         Box(
             modifier = Modifier
@@ -1948,11 +1983,18 @@ private fun LiquidModeSwitcher(
                     .width(slotW * 2)
                     .height(slotH)
             ) {
-                // Sliding Liquid Glass droplet behind labels
+                // Sliding Liquid Glass droplet behind labels (layout/layer phase only)
                 Box(
                     modifier = Modifier
-                        .offset(x = offsetX, y = offsetY)
-                        .size(width = dropletW, height = dropletH)
+                        .offset {
+                            IntOffset((slotW.toPx() * slideFractionState.value).roundToInt(), 0)
+                        }
+                        .size(width = slotW, height = slotH)
+                        .graphicsLayer {
+                            val stretch = sin(PI * slideFractionState.value.coerceIn(0f, 1f)).toFloat()
+                            scaleX = 1f + 0.16f * stretch
+                            scaleY = 1f - 0.10f * stretch
+                        }
                         .liquidGlass(
                             shape = RoundedCornerShape(99.dp),
                             highlighted = true,
@@ -2000,7 +2042,7 @@ private fun GalleryThumbButton(
     galleryThumb: Bitmap?,
     lastCaptured: CapturedMediaResult?,
     enabled: Boolean,
-    iconRotation: Float,
+    rotationProvider: () -> Float,
     onClick: () -> Unit
 ) {
     Box(
@@ -2008,7 +2050,7 @@ private fun GalleryThumbButton(
             .size(46.dp)
             .liquidGlass(shape = RoundedCornerShape(13.dp), borderWidth = 1.dp)
             .liquidPressClickable(enabled = enabled, onClick = onClick)
-            .rotate(iconRotation),
+            .graphicsLayer { rotationZ = rotationProvider() },
         contentAlignment = Alignment.Center
     ) {
         if (galleryThumb != null) {
@@ -2105,7 +2147,7 @@ private fun ShutterButton(
 @Composable
 private fun FlipLensButton(
     enabled: Boolean,
-    iconRotation: Float,
+    rotationProvider: () -> Float,
     onClick: () -> Unit
 ) {
     LiquidGlassCircleButton(
@@ -2113,7 +2155,7 @@ private fun FlipLensButton(
         onClick = onClick,
         modifier = Modifier
             .size(46.dp)
-            .rotate(iconRotation)
+            .graphicsLayer { rotationZ = rotationProvider() }
     ) {
         Icon(
             imageVector = Icons.Rounded.Cameraswitch,

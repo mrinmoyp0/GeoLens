@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.provider.MediaStore
+import android.util.LruCache
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.Image
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.gpsmapcamera.app.camera.DevicePerformanceTier
 import com.gpsmapcamera.app.location.CoordinateFormatter
 import com.gpsmapcamera.app.media.CapturedMediaItem
 import com.gpsmapcamera.app.media.MediaStoreRepository
@@ -83,6 +85,7 @@ fun GalleryScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val thumbnailCache = remember { LruCache<String, Bitmap>(40) }
     var items by remember { mutableStateOf<List<CapturedMediaItem>>(emptyList()) }
     var selectedItem by remember { mutableStateOf<CapturedMediaItem?>(null) }
 
@@ -151,7 +154,11 @@ fun GalleryScreen(
                     .padding(padding)
             ) {
                 items(items, key = { "${it.isVideo}_${it.id}" }) { item ->
-                    MediaThumbnailTile(item = item, onClick = { selectedItem = item })
+                    MediaThumbnailTile(
+                        item = item,
+                        thumbnailCache = thumbnailCache,
+                        onClick = { selectedItem = item }
+                    )
                 }
             }
         }
@@ -161,11 +168,19 @@ fun GalleryScreen(
 @Composable
 private fun MediaThumbnailTile(
     item: CapturedMediaItem,
+    thumbnailCache: LruCache<String, Bitmap>,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val thumb by produceState<Bitmap?>(initialValue = null, item.uri) {
-        value = loadThumbnail(context, item)
+    val cacheKey = "${item.isVideo}_${item.id}"
+    val thumb by produceState<Bitmap?>(initialValue = thumbnailCache.get(cacheKey), item.uri) {
+        if (value == null) {
+            val loaded = loadThumbnail(context, item)
+            if (loaded != null && !loaded.isRecycled) {
+                thumbnailCache.put(cacheKey, loaded)
+            }
+            value = loaded
+        }
     }
 
     Box(
@@ -372,10 +387,10 @@ private suspend fun loadThumbnail(context: Context, item: CapturedMediaItem): Bi
 private suspend fun loadFullBitmap(context: Context, item: CapturedMediaItem): Bitmap? =
     withContext(Dispatchers.IO) {
         try {
+            val maxDim = DevicePerformanceTier.profile(context).galleryMaxBitmapEdge
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val src = ImageDecoder.createSource(context.contentResolver, item.uri)
                 ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-                    val maxDim = 2048
                     val w = info.size.width
                     val h = info.size.height
                     if (w > maxDim || h > maxDim) {

@@ -35,6 +35,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,10 +43,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gpsmapcamera.app.BuildConfig
+import com.gpsmapcamera.app.camera.DevicePerformanceTier
 import com.gpsmapcamera.app.location.AddressDetails
 import com.gpsmapcamera.app.location.CoordFormatOption
 import com.gpsmapcamera.app.location.LocationSnapshot
@@ -60,16 +64,24 @@ import com.gpsmapcamera.app.stamp.VideoResolutionOption
 import com.gpsmapcamera.app.ui.components.LiquidGlassTokens
 import com.gpsmapcamera.app.ui.components.liquidGlass
 import com.gpsmapcamera.app.ui.components.liquidPressClickable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     config: StampConfig,
-    snapshot: LocationSnapshot,
-    mapBitmap: Bitmap?,
+    snapshotFlow: StateFlow<LocationSnapshot>,
+    mapBitmapFlow: StateFlow<Bitmap?>,
     onUpdateConfig: ((StampConfig) -> StampConfig) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val snapshot by snapshotFlow.collectAsStateWithLifecycle()
+    val mapBitmap by mapBitmapFlow.collectAsStateWithLifecycle()
+    val perfProfile = remember { DevicePerformanceTier.profile(context) }
+
     val previewSnapshot = remember(snapshot) {
         if (snapshot.hasCoordinates) {
             snapshot
@@ -92,22 +104,24 @@ fun SettingsScreen(
         }
     }
 
-    val renderedPreview = remember(config, previewSnapshot, mapBitmap) {
-        val w = 1080
-        val h = 420
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val bgPaint = Paint().apply {
-            shader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                AndroidColor.rgb(30, 41, 59),
-                AndroidColor.rgb(15, 23, 42),
-                Shader.TileMode.CLAMP
-            )
+    val renderedPreview by produceState<Bitmap?>(initialValue = null, config, previewSnapshot, mapBitmap) {
+        value = withContext(Dispatchers.Default) {
+            val w = perfProfile.settingsPreviewWidth
+            val h = perfProfile.settingsPreviewHeight
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val bgPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, w.toFloat(), h.toFloat(),
+                    AndroidColor.rgb(30, 41, 59),
+                    AndroidColor.rgb(15, 23, 42),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+            StampCardRenderer.drawBottomStamp(canvas, w, h, previewSnapshot, mapBitmap, config)
+            bmp
         }
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
-        StampCardRenderer.drawBottomStamp(canvas, w, h, previewSnapshot, mapBitmap, config)
-        bmp
     }
 
     Scaffold(
@@ -133,15 +147,17 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text("Live Bottom Stamp Preview", color = Color(0xFF94A3B8), fontSize = 12.sp)
-            Image(
-                bitmap = renderedPreview.asImageBitmap(),
-                contentDescription = "Stamp Preview",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(14.dp))
-            )
+            renderedPreview?.let { previewBmp ->
+                Image(
+                    bitmap = previewBmp.asImageBitmap(),
+                    contentDescription = "Stamp Preview",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(14.dp))
+                )
+            }
 
             SectionCard("Stamp Template") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

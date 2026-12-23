@@ -32,32 +32,36 @@ object HdrFusionProcessor {
         val gridW: Int,
         val gridH: Int,
         val data: FloatArray
-    ) {
-        fun sampleBilinear(nx: Float, ny: Float): Float {
-            if (gridW <= 1 && gridH <= 1) return data.getOrElse(0) { 0.5f }
-            val gx = (nx * (gridW - 1)).coerceIn(0f, (gridW - 1).toFloat())
-            val gy = (ny * (gridH - 1)).coerceIn(0f, (gridH - 1).toFloat())
-            val x0 = gx.toInt().coerceIn(0, gridW - 1)
-            val y0 = gy.toInt().coerceIn(0, gridH - 1)
-            val x1 = (x0 + 1).coerceAtMost(gridW - 1)
-            val y1 = (y0 + 1).coerceAtMost(gridH - 1)
-            val fx = gx - x0
-            val fy = gy - y0
+    )
 
-            val v00 = data[y0 * gridW + x0]
-            val v10 = data[y0 * gridW + x1]
-            val v01 = data[y1 * gridW + x0]
-            val v11 = data[y1 * gridW + x1]
+    private class BilinearXTable(
+        val x0: IntArray,
+        val x1: IntArray,
+        val fx: FloatArray
+    )
 
-            val top = v00 + (v10 - v00) * fx
-            val bot = v01 + (v11 - v01) * fx
-            return top + (bot - top) * fy
+    private fun buildBilinearXTable(width: Int, gridW: Int): BilinearXTable {
+        val x0Arr = IntArray(width)
+        val x1Arr = IntArray(width)
+        val fxArr = FloatArray(width)
+        val maxXDenom = (width - 1).coerceAtLeast(1).toFloat()
+        if (gridW <= 1) {
+            return BilinearXTable(x0Arr, x1Arr, fxArr)
         }
+        val maxGx = (gridW - 1).toFloat()
+        for (x in 0 until width) {
+            val gx = ((x / maxXDenom) * maxGx).coerceIn(0f, maxGx)
+            val ix0 = gx.toInt().coerceIn(0, gridW - 1)
+            x0Arr[x] = ix0
+            x1Arr[x] = (ix0 + 1).coerceAtMost(gridW - 1)
+            fxArr[x] = gx - ix0
+        }
+        return BilinearXTable(x0Arr, x1Arr, fxArr)
     }
 
     /**
      * Enhances a full-resolution mutable ARGB_8888 [bitmap] in-place using bounded horizontal
-     * strips so 12MP–50MP photos process quickly with near-zero extra heap allocation.
+     * strips so 12MP-50MP photos process quickly with minimal heap allocation and minimal JNI calls.
      */
     fun enhanceBitmap(bitmap: Bitmap, hdrEnabled: Boolean): Bitmap {
         val w = bitmap.width
@@ -74,15 +78,23 @@ object HdrFusionProcessor {
             target.getPixels(rowOut, 0, w, 0, srcY, w, 1)
         }
 
-        // Precompute sRGB -> linearized curve & filmic S-curve LUT for speed
         val sCurveLut = buildContrastCurveLut(hdrEnabled)
+        val xTable = buildBilinearXTable(w, illGrid.gridW)
 
         val stripRows = 256
-        val rowScratch = IntArray(w)
-        // One extra bottom lookahead row guarantees exact 3x3 neighborhood parity without double-tonemapping top rows
+        val maxWriteHeight = min(h, stripRows)
         val maxBandHeight = min(h, stripRows + 1)
         val bandPixels = IntArray(w * maxBandHeight)
-        var prevStripLastRow: IntArray? = null
+        val outBandPixels = IntArray(w * maxWriteHeight)
+
+        var rollPrevRow = IntArray(w)
+        var rollCurrRow = IntArray(w)
+        var rollNextRow = IntArray(w)
+        var rollPrevLum = FloatArray(w)
+        var rollCurrLum = FloatArray(w)
+        var rollNextLum = FloatArray(w)
+        val prevStripLastRow = IntArray(w)
+        var hasPrevStripLastRow = false
 
         var yStart = 0
         while (yStart < h) {
@@ -101,32 +113,85 @@ object HdrFusionProcessor {
                 fullHeight = h,
                 profile = profile,
                 illGrid = illGrid,
+                xTable = xTable,
                 sCurveLut = sCurveLut
             )
 
             // 2. Apply shadow-noise smoothing + edge-gated luminance sharpening using exact 3-row neighborhood
             val writeCount = yEndExclusive - yStart
-            val nextStripBoundaryRow = bandPixels.copyOfRange((writeCount - 1) * w, writeCount * w)
-            applyDetailAndDenoiseStrip(
-                target = target,
-                bandPixels = bandPixels,
-                width = w,
-                readHeight = readH,
-                fullHeight = h,
-                writeCount = writeCount,
-                targetStartY = yStart,
-                prevStripLastRow = prevStripLastRow,
-                sharpenAmount = profile.sharpenAmount,
-                noiseFloor = profile.noiseFloor,
-                rowScratch = rowScratch
-            )
-            prevStripLastRow = nextStripBoundaryRow
+            val nextBoundarySrcOff = (writeCount - 1) * w
+
+            if (fullHeightLessThan3OrNarrow(h, w)) {
+                System.arraycopy(bandPixels, 0, outBandPixels, 0, writeCount * w)
+            } else {
+                if (hasPrevStripLastRow) {
+                    System.arraycopy(prevStripLastRow, 0, rollPrevRow, 0, w)
+                } else {
+                    rollPrevRow.fill(0)
+                }
+                System.arraycopy(bandPixels, 0, rollCurrRow, 0, w)
+                if (readH > 1) {
+                    System.arraycopy(bandPixels, w, rollNextRow, 0, w)
+                } else {
+                    rollNextRow.fill(0)
+                }
+
+                fillLumaRow(rollPrevRow, 0, w, rollPrevLum)
+                fillLumaRow(rollCurrRow, 0, w, rollCurrLum)
+                fillLumaRow(rollNextRow, 0, w, rollNextLum)
+
+                for (i in 0 until writeCount) {
+                    val imgY = yStart + i
+                    val dstOff = i * w
+                    System.arraycopy(rollCurrRow, 0, outBandPixels, dstOff, w)
+
+                    if (imgY > 0 && imgY < h - 1) {
+                        filterRowFromRollingNeighborhood(
+                            dstRow = outBandPixels,
+                            dstOffset = dstOff,
+                            width = w,
+                            prevRow = rollPrevRow,
+                            currRow = rollCurrRow,
+                            nextRow = rollNextRow,
+                            prevLum = rollPrevLum,
+                            currLum = rollCurrLum,
+                            nextLum = rollNextLum,
+                            sharpenAmount = profile.sharpenAmount,
+                            noiseFloor = profile.noiseFloor
+                        )
+                    }
+
+                    if (i + 1 < writeCount) {
+                        val nextRowIdx = i + 2
+                        val recRow = rollPrevRow
+                        val recLum = rollPrevLum
+                        rollPrevRow = rollCurrRow
+                        rollPrevLum = rollCurrLum
+                        rollCurrRow = rollNextRow
+                        rollCurrLum = rollNextLum
+                        if (nextRowIdx < readH) {
+                            System.arraycopy(bandPixels, nextRowIdx * w, recRow, 0, w)
+                            fillLumaRow(recRow, 0, w, recLum)
+                        }
+                        rollNextRow = recRow
+                        rollNextLum = recLum
+                    }
+                }
+            }
+
+            // Single batched JNI copy-back per 256-row strip instead of per-row setPixels calls
+            target.setPixels(outBandPixels, 0, w, 0, yStart, w, writeCount)
+            System.arraycopy(bandPixels, nextBoundarySrcOff, prevStripLastRow, 0, w)
+            hasPrevStripLastRow = true
 
             yStart = yEndExclusive
         }
 
         return target
     }
+
+    private fun fullHeightLessThan3OrNarrow(fullHeight: Int, width: Int): Boolean =
+        fullHeight < 3 || width < 3
 
     /**
      * Pure pixel-buffer entry point used in unit tests and synthetic image validation.
@@ -145,6 +210,7 @@ object HdrFusionProcessor {
             System.arraycopy(out, srcY * width, rowOut, 0, width)
         }
         val sCurveLut = buildContrastCurveLut(hdrEnabled)
+        val xTable = buildBilinearXTable(width, illGrid.gridW)
 
         toneAndColorPass(
             pixels = out,
@@ -154,6 +220,7 @@ object HdrFusionProcessor {
             fullHeight = height,
             profile = profile,
             illGrid = illGrid,
+            xTable = xTable,
             sCurveLut = sCurveLut
         )
 
@@ -341,25 +408,49 @@ object HdrFusionProcessor {
         fullHeight: Int,
         profile: SceneProfile,
         illGrid: IlluminationGrid,
+        xTable: BilinearXTable,
         sCurveLut: FloatArray
     ) {
         val maxYDenom = (fullHeight - 1).coerceAtLeast(1).toFloat()
-        val maxXDenom = (width - 1).coerceAtLeast(1).toFloat()
+        val gridW = illGrid.gridW
+        val gridH = illGrid.gridH
+        val gridData = illGrid.data
+        val isSingleCellGrid = gridW <= 1 && gridH <= 1
+        val x0Arr = xTable.x0
+        val x1Arr = xTable.x1
+        val fxArr = xTable.fx
+
         val hiThreshold = 0.62f
         val darkPivot = 0.48f
         val clarityGain = if (profile.sharpenAmount > 0.40f) 0.08f else 0.045f
+
+        val profGain = profile.exposureGain
+        val shadowStr = profile.shadowStrength
+        val hiComp = profile.highlightCompress
+        val vibAmt = profile.vibranceAmount
+        val wbR = profile.wbRed
+        val wbG = profile.wbGreen
+        val wbB = profile.wbBlue
 
         for (localY in 0 until bandHeight) {
             val imgY = startYInImage + localY
             val ny = imgY / maxYDenom
             val rowOff = localY * width
 
+            // Precompute vertical grid lookup once per row instead of per pixel
+            val gy = if (gridH > 1) (ny * (gridH - 1)).coerceIn(0f, (gridH - 1).toFloat()) else 0f
+            val y0 = gy.toInt().coerceIn(0, gridH - 1)
+            val y1 = (y0 + 1).coerceAtMost(gridH - 1)
+            val fy = gy - y0
+            val row0Off = y0 * gridW
+            val row1Off = y1 * gridW
+
             for (x in 0 until width) {
                 val idx = rowOff + x
                 val p = pixels[idx]
-                val rawR = ((p ushr 16) and 0xFF) * profile.wbRed
-                val rawG = ((p ushr 8) and 0xFF) * profile.wbGreen
-                val rawB = (p and 0xFF) * profile.wbBlue
+                val rawR = ((p ushr 16) and 0xFF) * wbR
+                val rawG = ((p ushr 8) and 0xFF) * wbG
+                val rawB = (p and 0xFF) * wbB
 
                 val lum255 = (0.2126f * rawR + 0.7152f * rawG + 0.0722f * rawB).coerceIn(0f, 255f)
                 val lumNorm = lum255 / 255f
@@ -370,32 +461,42 @@ object HdrFusionProcessor {
                 val highlightTaper = (1f - ((lumNorm - 0.34f) / 0.24f).coerceIn(0f, 1f))
                 val effectiveShadowWindow = blackAnchorTaper * highlightTaper
 
-                val localAmbient = illGrid.sampleBilinear(x / maxXDenom, ny)
+                val localAmbient = if (isSingleCellGrid) {
+                    gridData.getOrElse(0) { 0.5f }
+                } else {
+                    val x0 = x0Arr[x]
+                    val x1 = x1Arr[x]
+                    val fx = fxArr[x]
+                    val v00 = gridData[row0Off + x0]
+                    val v10 = gridData[row0Off + x1]
+                    val v01 = gridData[row1Off + x0]
+                    val v11 = gridData[row1Off + x1]
+                    val top = v00 + (v10 - v00) * fx
+                    val bot = v01 + (v11 - v01) * fx
+                    top + (bot - top) * fy
+                }
+
                 val localShadowGain = if (localAmbient < darkPivot) {
                     val d = (darkPivot - localAmbient) / darkPivot
-                    1f + profile.shadowStrength * (d * d * 0.35f + d * 0.65f)
+                    1f + shadowStr * (d * d * 0.35f + d * 0.65f)
                 } else if (localAmbient > hiThreshold) {
                     val h = (localAmbient - hiThreshold) / (1f - hiThreshold)
-                    1f - profile.highlightCompress * 0.26f * h
+                    1f - hiComp * 0.26f * h
                 } else {
                     1f
                 }
 
                 // Bright pixels above midtones never get > 1.0x upward boost (protects displays, faces, sky)
-                val boostCandidate = (profile.exposureGain * localShadowGain).coerceAtLeast(1.0f)
-                val combinedGain = if (boostCandidate > 1.0f && lumNorm >= 0.34f) {
+                val boostCandidate = (profGain * localShadowGain).coerceAtLeast(1.0f)
+                var combinedGain = if (boostCandidate > 1.0f && lumNorm >= 0.34f) {
                     1f + (boostCandidate - 1f) * highlightTaper
                 } else if (lumNorm < 0.12f) {
                     1f + (boostCandidate - 1f) * blackAnchorTaper
                 } else {
-                    (profile.exposureGain * localShadowGain).coerceIn(0.76f, 2.55f)
-                }.let { g ->
-                    // In bright local highlight regions (>0.62), apply gentle downward highlight pull
-                    if (localAmbient > hiThreshold && lumNorm > 0.56f) {
-                        min(g, localShadowGain.coerceIn(0.80f, 1.0f))
-                    } else {
-                        g
-                    }
+                    (profGain * localShadowGain).coerceIn(0.76f, 2.55f)
+                }
+                if (localAmbient > hiThreshold && lumNorm > 0.56f) {
+                    combinedGain = min(combinedGain, localShadowGain.coerceIn(0.80f, 1.0f))
                 }
 
                 // Monotonic rational curve + filmic contrast
@@ -431,7 +532,7 @@ object HdrFusionProcessor {
                 val maxC = max(rOut, max(gOut, bOut)).coerceAtLeast(1f)
                 val minC = min(rOut, min(gOut, bOut))
                 val sat = (maxC - minC) / maxC
-                val satGain = 1f + profile.vibranceAmount * (1f - sat) * (1f - (lumNorm * 0.45f))
+                val satGain = 1f + vibAmt * (1f - sat) * (1f - (lumNorm * 0.45f))
                 val outLum = (0.2126f * rOut + 0.7152f * gOut + 0.0722f * bOut)
 
                 val vr = (outLum + (rOut - outLum) * satGain).roundToInt().coerceIn(0, 255)
@@ -439,74 +540,6 @@ object HdrFusionProcessor {
                 val vb = (outLum + (bOut - outLum) * satGain).roundToInt().coerceIn(0, 255)
 
                 pixels[idx] = (0xFF shl 24) or (vr shl 16) or (vg shl 8) or vb
-            }
-        }
-    }
-
-    private fun applyDetailAndDenoiseStrip(
-        target: Bitmap,
-        bandPixels: IntArray,
-        width: Int,
-        readHeight: Int,
-        fullHeight: Int,
-        writeCount: Int,
-        targetStartY: Int,
-        prevStripLastRow: IntArray?,
-        sharpenAmount: Float,
-        noiseFloor: Float,
-        rowScratch: IntArray
-    ) {
-        if (fullHeight < 3 || width < 3) {
-            for (i in 0 until writeCount) {
-                target.setPixels(bandPixels, i * width, width, 0, targetStartY + i, width, 1)
-            }
-            return
-        }
-
-        var prevRow = prevStripLastRow?.copyOf() ?: IntArray(width)
-        var currRow = bandPixels.copyOfRange(0, width)
-        var nextRow = if (readHeight > 1) bandPixels.copyOfRange(width, width * 2) else IntArray(width)
-
-        var prevLum = extractLumaRow(prevRow, 0, width)
-        var currLum = extractLumaRow(currRow, 0, width)
-        var nextLum = extractLumaRow(nextRow, 0, width)
-
-        for (i in 0 until writeCount) {
-            val imgY = targetStartY + i
-            System.arraycopy(currRow, 0, rowScratch, 0, width)
-
-            if (imgY > 0 && imgY < fullHeight - 1) {
-                filterRowFromRollingNeighborhood(
-                    dstRow = rowScratch,
-                    dstOffset = 0,
-                    width = width,
-                    prevRow = prevRow,
-                    currRow = currRow,
-                    nextRow = nextRow,
-                    prevLum = prevLum,
-                    currLum = currLum,
-                    nextLum = nextLum,
-                    sharpenAmount = sharpenAmount,
-                    noiseFloor = noiseFloor
-                )
-            }
-
-            target.setPixels(rowScratch, 0, width, 0, imgY, width, 1)
-
-            if (i + 1 < writeCount) {
-                val nextRowIdx = i + 2
-                val recRow = prevRow
-                val recLum = prevLum
-                prevRow = currRow
-                prevLum = currLum
-                currRow = nextRow
-                currLum = nextLum
-                if (nextRowIdx < readHeight) {
-                    System.arraycopy(bandPixels, nextRowIdx * width, recRow, 0, width)
-                    fillLumaRow(recRow, 0, width, recLum)
-                }
-                nextRow = recRow
-                nextLum = recLum
             }
         }
     }

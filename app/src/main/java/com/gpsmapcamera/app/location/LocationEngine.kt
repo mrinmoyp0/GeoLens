@@ -74,6 +74,8 @@ class LocationEngine(
     private var mapJob: Job? = null
 
     private var smoothedCompassDeg: Float? = null
+    private var lastSensorProcessMs: Long = 0L
+    private var lastCompassEmitMs: Long = 0L
     private val accelValues = FloatArray(3)
     private val magValues = FloatArray(3)
     private var hasAccel = false
@@ -105,10 +107,13 @@ class LocationEngine(
             for (i in 0 until total) {
                 if (status.usedInFix(i)) used++
             }
-            _snapshot.value = _snapshot.value.copy(
-                satellitesUsed = used,
-                satellitesTotal = total
-            )
+            val cur = _snapshot.value
+            if (cur.satellitesUsed != used || cur.satellitesTotal != total) {
+                _snapshot.value = cur.copy(
+                    satellitesUsed = used,
+                    satellitesTotal = total
+                )
+            }
         }
     }
 
@@ -117,36 +122,45 @@ class LocationEngine(
         private val orientationAngles = FloatArray(3)
 
         override fun onSensorChanged(event: SensorEvent) {
+            val now = android.os.SystemClock.elapsedRealtime()
             when (event.sensor.type) {
                 Sensor.TYPE_ROTATION_VECTOR -> {
+                    if (now - lastSensorProcessMs < 150L) return
+                    lastSensorProcessMs = now
                     SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                     SensorManager.getOrientation(rotationMatrix, orientationAngles)
-                    updateCompass(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
+                    updateCompass(Math.toDegrees(orientationAngles[0].toDouble()).toFloat(), now)
                 }
                 Sensor.TYPE_ACCELEROMETER -> {
                     System.arraycopy(event.values, 0, accelValues, 0, 3)
                     hasAccel = true
-                    computeFallbackCompass()
+                    if (hasMag && now - lastSensorProcessMs >= 150L) {
+                        lastSensorProcessMs = now
+                        computeFallbackCompass(now)
+                    }
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {
                     System.arraycopy(event.values, 0, magValues, 0, 3)
                     hasMag = true
-                    computeFallbackCompass()
+                    if (hasAccel && now - lastSensorProcessMs >= 150L) {
+                        lastSensorProcessMs = now
+                        computeFallbackCompass(now)
+                    }
                 }
             }
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-        private fun computeFallbackCompass() {
+        private fun computeFallbackCompass(nowMs: Long) {
             if (!hasAccel || !hasMag) return
             if (SensorManager.getRotationMatrix(rotationMatrix, null, accelValues, magValues)) {
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
-                updateCompass(Math.toDegrees(orientationAngles[0].toDouble()).toFloat())
+                updateCompass(Math.toDegrees(orientationAngles[0].toDouble()).toFloat(), nowMs)
             }
         }
 
-        private fun updateCompass(rawDeg: Float) {
+        private fun updateCompass(rawDeg: Float, nowMs: Long) {
             val deg = ((rawDeg % 360f) + 360f) % 360f
             val prev = smoothedCompassDeg
             val next = if (prev == null) {
@@ -155,10 +169,18 @@ class LocationEngine(
                 var diff = deg - prev
                 if (diff > 180f) diff -= 360f
                 if (diff < -180f) diff += 360f
-                (((prev + 0.18f * diff) % 360f) + 360f) % 360f
+                (((prev + 0.22f * diff) % 360f) + 360f) % 360f
             }
-            if (prev == null || abs(next - prev) >= 1.5f) {
+            val angularDelta = if (prev == null) {
+                360f
+            } else {
+                var d = abs(next - prev)
+                if (d > 180f) d = 360f - d
+                d
+            }
+            if (prev == null || (angularDelta >= 3.0f && nowMs - lastCompassEmitMs >= 300L)) {
                 smoothedCompassDeg = next
+                lastCompassEmitMs = nowMs
                 _snapshot.value = _snapshot.value.copy(compassDegrees = next)
             }
         }
@@ -196,8 +218,8 @@ class LocationEngine(
             fusedClient.lastLocation.addOnSuccessListener { loc ->
                 loc?.let { handleIncomingLocation(it, "Fused Cached") }
             }
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
-                .setMinUpdateIntervalMillis(750L)
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+                .setMinUpdateIntervalMillis(1000L)
                 .build()
             fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
         }
@@ -211,8 +233,8 @@ class LocationEngine(
                     }
                     lm.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
-                        1000L,
-                        0.5f,
+                        2000L,
+                        1.0f,
                         nativeGpsListener,
                         Looper.getMainLooper()
                     )
@@ -220,8 +242,8 @@ class LocationEngine(
                 if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                     lm.requestLocationUpdates(
                         LocationManager.NETWORK_PROVIDER,
-                        3000L,
-                        5f,
+                        5000L,
+                        10f,
                         nativeGpsListener,
                         Looper.getMainLooper()
                     )
@@ -235,17 +257,17 @@ class LocationEngine(
             }
         }
 
-        // Compass sensors
+        // Compass sensors throttled to ~8 Hz hardware sampling to avoid Main-Thread flood on 60Hz sensors
         sensorManager?.let { sm ->
             val rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             if (rotSensor != null) {
-                sm.registerListener(sensorListener, rotSensor, SensorManager.SENSOR_DELAY_UI)
+                sm.registerListener(sensorListener, rotSensor, 120_000)
             } else {
                 sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-                    sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI)
+                    sm.registerListener(sensorListener, it, 120_000)
                 }
                 sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
-                    sm.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_UI)
+                    sm.registerListener(sensorListener, it, 120_000)
                 }
             }
         }
@@ -296,11 +318,7 @@ class LocationEngine(
 
         val cur = _snapshot.value
         val plusCode = PlusCodeGenerator.encode(incoming.latitude, incoming.longitude)
-        val updatedAddress = if (cur.address.plusCode.isBlank()) {
-            cur.address.copy(plusCode = plusCode)
-        } else {
-            cur.address.copy(plusCode = plusCode)
-        }
+        val updatedAddress = cur.address.copy(plusCode = plusCode)
 
         _snapshot.value = cur.copy(
             latitude = incoming.latitude,
