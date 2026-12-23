@@ -419,4 +419,44 @@ class FeaturePipelineTest {
         val doorLow = Color.red(outMulti[24 * w + 16])
         assertThat(doorHigh - doorLow).isAtLeast(14)
     }
+
+    @Test
+    fun `high-key bright portrait preserves warm skin tones and bright pillow detail without bleaching`() {
+        val w = 32
+        val h = 32
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                pixels[y * w + x] = when {
+                    // Dark hair / hoodie band pulling local illumination grid lower near jawline
+                    x < 10 && y >= 14 -> Color.rgb(42, 34, 38)
+                    // Bright white patterned pillow backdrop
+                    x >= 20 -> if (y % 4 == 0) Color.rgb(226, 224, 218) else Color.rgb(236, 234, 228)
+                    // Warm lit skin next to dark hoodie/hair and bright pillow
+                    else -> Color.rgb(212, 182, 166)
+                }
+            }
+        }
+
+        val outPortrait = HdrFusionProcessor.enhancePixels(
+            pixels,
+            w,
+            h,
+            hdrEnabled = true,
+            multiFrameMerged = true
+        )
+
+        // Illuminated cheek near dark border stays natural & never gets lifted paler than input + 6
+        val skinOut = outPortrait[18 * w + 14]
+        assertThat(Color.red(skinOut)).isAtMost(218)
+        assertThat(Color.green(skinOut)).isAtMost(188)
+        // Warm skin chroma balance (R > G > B) stays intact instead of shifting washed-out white
+        assertThat(Color.red(skinOut) - Color.blue(skinOut)).isAtLeast(38)
+
+        // Bright white pillow texture retains crisp separation and stays clear of pure 255 clipping
+        val pillowStripe = Color.green(outPortrait[12 * w + 26])
+        val pillowLight = Color.green(outPortrait[13 * w + 26])
+        assertThat(pillowLight).isLessThan(248)
+        assertThat(pillowLight - pillowStripe).isAtLeast(8)
+    }
 }

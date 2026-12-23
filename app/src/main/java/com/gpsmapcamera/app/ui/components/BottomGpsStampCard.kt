@@ -74,22 +74,28 @@ fun BottomGpsStampCard(
     val cardShape = RoundedCornerShape(cornerRadius)
 
     val cardModifier = when (config.template) {
-        StampTemplate.DARK_GLASS -> Modifier.liquidGlass(
-            shape = cardShape,
-            tintColor = Color(0xFF141C2B),
-            surfaceAlphaScale = 1.45f,
-            borderWidth = 0.9.dp
-        )
+        StampTemplate.DARK_GLASS -> Modifier
+            .clip(cardShape)
+            .background(Color(0x78090E18), cardShape)
+            .liquidGlass(
+                shape = cardShape,
+                tintColor = Color(0xFF0A101B),
+                surfaceAlphaScale = 1.85f,
+                borderWidth = 0.9.dp
+            )
         StampTemplate.LIGHT_CARD -> Modifier
             .clip(cardShape)
             .background(Color(0xE0F8FAFC))
             .border(0.9.dp, Color(0x8CFFFFFF), cardShape)
-        StampTemplate.MINIMAL_BAR -> Modifier.liquidGlass(
-            shape = cardShape,
-            tintColor = Color(0xFF0B1018),
-            surfaceAlphaScale = 1.25f,
-            borderWidth = 0.8.dp
-        )
+        StampTemplate.MINIMAL_BAR -> Modifier
+            .clip(cardShape)
+            .background(Color(0x6E080D16), cardShape)
+            .liquidGlass(
+                shape = cardShape,
+                tintColor = Color(0xFF080D16),
+                surfaceAlphaScale = 1.75f,
+                borderWidth = 0.8.dp
+            )
     }
 
     Row(

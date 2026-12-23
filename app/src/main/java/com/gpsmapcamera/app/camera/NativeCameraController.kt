@@ -1117,52 +1117,6 @@ class NativeCameraController(private val context: Context) {
         }
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
-    private fun applyPhotoStillQualityHints(
-        builder: ImageCapture.Builder,
-        cameraInfo: CameraInfo?
-    ) {
-        val chars = cameraInfo?.let {
-            runCatching { Camera2Interop.getCameraCharacteristics(it) }.getOrNull()
-        } ?: return
-
-        @Suppress("DEPRECATION")
-        val ext = Camera2Interop.Extender(builder)
-        ext.setCaptureRequestOption(
-            CaptureRequest.CONTROL_CAPTURE_INTENT,
-            CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
-        )
-
-        val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
-        if (edgeModes != null && CameraMetadata.EDGE_MODE_HIGH_QUALITY in edgeModes) {
-            ext.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
-        }
-
-        val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-        if (nrModes != null && CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in nrModes) {
-            ext.setCaptureRequestOption(
-                CaptureRequest.NOISE_REDUCTION_MODE,
-                CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
-            )
-        }
-
-        val abModes = chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES)
-        if (abModes != null && CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY in abModes) {
-            ext.setCaptureRequestOption(
-                CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-            )
-        }
-
-        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-        if (oisModes != null && CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes) {
-            ext.setCaptureRequestOption(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
-            )
-        }
-    }
-
     private fun bindUseCasesForMode(
         provider: ProcessCameraProvider,
         owner: LifecycleOwner,
@@ -1199,15 +1153,14 @@ class NativeCameraController(private val context: Context) {
             }
 
             fun bindPhotoCapture(captureModeConst: Int): Camera {
-                val imgBuilder = ImageCapture.Builder()
+                // Keep ImageCapture free of Camera2Interop ALWAYS_OVERRIDE keys: CameraX merges ImageCapture's
+                // SessionConfig options into the repeating Preview stream, which breaks AE/AGC on MediaTek HALs.
+                val imgCap = ImageCapture.Builder()
                     .setCaptureMode(captureModeConst)
                     .setJpegQuality(98)
                     .setResolutionSelector(photoResSelector)
                     .setTargetRotation(currentPhysicalRotation)
-                if (!useExtensions) {
-                    applyPhotoStillQualityHints(imgBuilder, cameraInfo)
-                }
-                val imgCap = imgBuilder.build()
+                    .build()
                 imageCaptureUseCase = imgCap
 
                 val groupBuilder = UseCaseGroup.Builder()

@@ -6,12 +6,17 @@
 
 ## Download APK
 
-> **Latest Release (`v1.7.0`)** — Ready to install directly on Android 8.0+ (API 26+):
+> **Latest Release (`v1.7.1`)** — Ready to install directly on Android 8.0+ (API 26+):
 >
 > **[Download GeoLens.apk (Latest Release)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)**
 > *(Or browse all releases on the [Releases page](https://github.com/mrinmoyp0/GeoLens/releases).)*
 
-### What's New in `v1.7.0`
+### What's New in `v1.7.1`
+- **Fix Rear-Camera Overexposure on MediaTek / Tablet HALs (`NativeCameraController`):** Removed repeating `Camera2Interop` `ALWAYS_OVERRIDE` still-intent / NR / Edge hints from `ImageCapture.Builder`, which CameraX merged into the live 30fps `Preview` session and caused continuous AE stalls / blown-out white rear viewfinders and captures on devices like the Moto Pad 70 Pro (MediaTek Dimensity).
+- **Natural Portrait Skin & Highlight Roll-Off (`HdrFusionProcessor`):** Added high-key bright portrait headroom (`p75` + `p92` guard), zeroed upward local-clarity halo lift above medium-bright highlights (`> 0.54`–`0.68`), and started channel peak headroom protection earlier so bright faces and white fabrics keep natural warmth and texture without bleaching pale.
+- **Readable Live GPS Viewfinder Card (`BottomGpsStampCard`):** Strengthened the frosted obsidian backdrop behind live `DARK_GLASS` and `MINIMAL_BAR` GPS cards so text and coordinates remain razor sharp even over bright white skies or walls.
+
+### Previously in `v1.7.0`
 - **Multi-Frame Sub-Pixel Burst Engine (`MultiFrameFusionEngine`):** Captures a rapid still-capture burst (`3x` on flagship, `2x` on mid-range, `1x` on low-RAM/flash), picks the sharpest lucky frame, aligns hand tremor via coarse-to-fine 5-patch parabolic sub-pixel estimation (`step=3` Bayer-safe SAD), merges matching stationary textures with motion-ghost rejection to suppress shot noise cleanly without blurring edges, and processes everything in the background worker at JPEG `98`.
 - **Full-Sensor `4:3` Capture & Camera2 HQ Still ISP (`NativeCameraController`):** Locks `ImageCapture` to native `4:3` maximum sensor streams before cropping to `9:16` / `1:1` / `Full` (preventing low-res 16:9 pre-binning), replaces soft preview-ring `ZSL` with real `STILL_CAPTURE` + `Camera2Interop` HQ ISP controls (`EDGE_MODE_HIGH_QUALITY`, `NOISE_REDUCTION_MODE_HIGH_QUALITY`, aberration correction, `OIS`), and adds optional **Stock ISP (OEM Vendor Extensions `AUTO`/`HDR`)** and **Fast HQ** modes in Settings.
 - **Upgraded Multi-Scale Clarity & Anti-Halo Sharpness (`HdrFusionProcessor`):** Restores midtone local clarity across light walls, tiles, fabrics, and doors (`0.12`–`0.78` luminance instead of zeroing above 58%), restricts flat smoothing strictly to deep dark shadow grain, and clamps fine sharpening within local neighbor bounds to eliminate edge halos while keeping `v1.5.1` highlight & warm color balance intact.

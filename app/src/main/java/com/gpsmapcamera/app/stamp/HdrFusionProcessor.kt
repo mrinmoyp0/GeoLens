@@ -296,13 +296,17 @@ object HdrFusionProcessor {
         val total = sampleCount.coerceAtLeast(1)
         val p10 = percentileFromHist(hist, total, 0.10f) / 255f
         val p50 = percentileFromHist(hist, total, 0.50f) / 255f
+        val p75 = percentileFromHist(hist, total, 0.75f) / 255f
         val p92 = percentileFromHist(hist, total, 0.92f) / 255f
 
-        // Detect mixed bright-highlight scenes (screens, windows, skies inside dark rooms):
-        // restrain global boost so highlights never blow out, letting shadow lift do the heavy lifting.
+        // Detect mixed bright-highlight scenes (screens, windows, skies inside dark rooms) and well-lit high-key portraits:
+        // restrain global boost so highlights & bright skin tones never bleach or blow out.
         val hasBrightHighlights = p92 > 0.72f
+        val isHighKeyPortrait = p50 >= 0.36f && p75 > 0.62f && p92 > 0.76f
         val targetMid = if (hdrEnabled) 0.44f else 0.40f
         val maxGain = when {
+            isHighKeyPortrait && hdrEnabled -> 1.12f
+            isHighKeyPortrait -> 1.06f
             hasBrightHighlights && hdrEnabled -> 1.42f
             hasBrightHighlights -> 1.24f
             hdrEnabled -> 1.95f
@@ -310,7 +314,11 @@ object HdrFusionProcessor {
         }
         val rawGain = if (p50 < targetMid) {
             val lift = (targetMid / max(0.08f, p50)).coerceIn(1.0f, maxGain)
-            val headroom = if (hasBrightHighlights) 0.72f else 1.0f
+            val headroom = when {
+                isHighKeyPortrait -> 0.45f
+                hasBrightHighlights -> 0.72f
+                else -> 1.0f
+            }
             (1.0f + (lift - 1.0f) * headroom).coerceIn(1.0f, maxGain)
         } else {
             1.0f
@@ -323,7 +331,12 @@ object HdrFusionProcessor {
         } else {
             0.14f + 0.18f * shadowRoom
         }
-        val highlightCompress = if (hdrEnabled) 0.65f else 0.40f
+        val highlightCompress = when {
+            isHighKeyPortrait && hdrEnabled -> 0.72f
+            hdrEnabled -> 0.65f
+            isHighKeyPortrait -> 0.48f
+            else -> 0.40f
+        }
 
         // Trust Camera2 HAL calibrated white balance (avoid gray-world blue shifts on warm indoor rooms)
         val wbRed = 1.0f
@@ -520,24 +533,29 @@ object HdrFusionProcessor {
                     combinedGain = min(combinedGain, localShadowGain.coerceIn(0.80f, 1.0f))
                 }
 
-                // Monotonic rational curve + filmic contrast + full-range midtone clarity (no >=0.58 cutoff)
+                // Monotonic rational curve + filmic contrast + asymmetric highlight-safe local clarity
                 val rationalLum = ((combinedGain * lumNorm) / (1f + (combinedGain - 1f) * lumNorm))
                     .coerceIn(0f, 1f)
                 val baseTarget = sCurveLut[(rationalLum * 255f).roundToInt().coerceIn(0, 255)]
                 val clarityFloor = ((baseTarget - 0.05f) / 0.10f).coerceIn(0f, 1f)
-                val clarityCeiling = (1f - ((baseTarget - 0.72f) / 0.22f).coerceIn(0f, 1f))
+                val rawClarityDelta = baseTarget - localAmbient
+                val clarityCeiling = if (rawClarityDelta > 0f) {
+                    (1f - ((baseTarget - 0.54f) / 0.14f).coerceIn(0f, 1f))
+                } else {
+                    (1f - ((baseTarget - 0.76f) / 0.18f).coerceIn(0f, 1f))
+                }
                 val midWeight = (4f * baseTarget * (1f - baseTarget)).coerceIn(0f, 1f) * clarityFloor * clarityCeiling
-                val targetLum = (baseTarget + (baseTarget - localAmbient) * clarityGain * midWeight).coerceIn(0f, 1f)
+                val targetLum = (baseTarget + rawClarityDelta * clarityGain * midWeight).coerceIn(0f, 1f)
 
-                // Guard bright peak channel so colorful highlights (skin, red clothing, neon) never clip red/green channels separately
+                // Guard bright peak channel so warm illuminated skin, red fabrics, and bright pillows never lift toward pale white
                 val peakNorm = (max(rawR, max(rawG, rawB)) / 255f).coerceAtLeast(lumNorm)
                 val rawLumScale = if (lumNorm > 0.004f) {
                     (targetLum / lumNorm).coerceIn(0.74f, 2.65f)
                 } else {
                     1f
                 }
-                val lumScale = if (rawLumScale > 1f && peakNorm > 0.72f) {
-                    val peakHeadroom = (1f - ((peakNorm - 0.72f) / 0.24f).coerceIn(0f, 1f))
+                val lumScale = if (rawLumScale > 1f && peakNorm > 0.64f) {
+                    val peakHeadroom = (1f - ((peakNorm - 0.64f) / 0.26f).coerceIn(0f, 1f))
                     1f + (rawLumScale - 1f) * peakHeadroom
                 } else {
                     rawLumScale
