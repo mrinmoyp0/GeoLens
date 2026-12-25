@@ -1,5 +1,5 @@
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 
 enum LensRole: String, Equatable {
     case ultraWide = "ULTRA_WIDE"

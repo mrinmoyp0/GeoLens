@@ -109,7 +109,8 @@ final class GeoLensMediaStore: ObservableObject {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else { return }
             PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAssetFromVideo(atFileURL: url)
+                let req = PHAssetCreationRequest.forAsset()
+                req.addResource(with: .video, fileURL: url, options: nil)
             }
         }
     }

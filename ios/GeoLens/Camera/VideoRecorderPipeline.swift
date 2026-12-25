@@ -43,7 +43,7 @@ final class VideoRecorderPipeline: @unchecked Sendable {
         videoDimensions: CMVideoDimensions,
         includeAudio: Bool,
         location: LocationSnapshot,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         writerQueue.async {
             do {
@@ -193,7 +193,7 @@ final class VideoRecorderPipeline: @unchecked Sendable {
         }
     }
 
-    func stopRecording(completion: @escaping (Result<URL, Error>) -> Void) {
+    func stopRecording(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
         writerQueue.async {
             self.isStopping = true
             guard let writer = self.assetWriter, let tempUrl = self.outputUrl else {

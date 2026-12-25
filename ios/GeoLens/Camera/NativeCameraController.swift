@@ -1,9 +1,9 @@
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 import UIKit
 
 @MainActor
-final class NativeCameraController: NSObject, ObservableObject {
+final class NativeCameraController: ObservableObject {
     @Published private(set) var lensFacing: AVCaptureDevice.Position = .back
     @Published private(set) var captureMode: CaptureMode = .photo
     @Published private(set) var flashSetting: FlashSetting = .off
@@ -22,55 +22,32 @@ final class NativeCameraController: NSObject, ObservableObject {
     @Published private(set) var isAuthorized: Bool = false
     @Published var errorMessage: String? = nil
 
-    let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "com.geolens.cameraSession", qos: .userInitiated)
+    var session: AVCaptureSession { worker.session }
 
-    private var videoInput: AVCaptureDeviceInput?
-    private var audioInput: AVCaptureDeviceInput?
-    private var photoOutput = AVCapturePhotoOutput()
-    private var videoDataOutput = AVCaptureVideoDataOutput()
-    private var audioDataOutput = AVCaptureAudioDataOutput()
-    private var activeDevice: AVCaptureDevice?
-
-    private var backConfig = BackCameraConfiguration(
-        captureDevice: nil,
-        primaryHardwareFactor: 1.0,
-        minUserZoom: 1.0,
-        maxUserZoom: 5.0,
-        lensStops: []
-    )
-    private var frontDevice: AVCaptureDevice?
+    private let worker = CameraSessionWorker()
+    private let backConfig: BackCameraConfiguration
+    private let frontDevice: AVCaptureDevice?
     private var currentConfig = StampConfig()
     private var currentOrientationDeg: Int = 0
     private var recordingTimer: Timer?
-    private let videoPipeline = VideoRecorderPipeline()
     private var photoCaptureDelegate: PhotoCaptureContinuationHolder?
 
-    private var latestSnapshot = LocationSnapshot()
-    private var latestMapImage: UIImage?
-
-    override init() {
-        super.init()
-        backConfig = CameraLensCatalog.discoverBackConfiguration()
-        frontDevice = CameraLensCatalog.discoverFrontDevice()
+    init() {
+        let back = CameraLensCatalog.discoverBackConfiguration()
+        let front = CameraLensCatalog.discoverFrontDevice()
+        self.backConfig = back
+        self.frontDevice = front
         applyDeviceMetrics(for: .back)
     }
 
     func updateStampState(snapshot: LocationSnapshot, mapImage: UIImage?, config: StampConfig) {
-        latestSnapshot = snapshot
-        latestMapImage = mapImage
         currentConfig = config
-        videoPipeline.updateStampState(snapshot: snapshot, mapImage: mapImage, config: config)
+        worker.updateStampState(snapshot: snapshot, mapImage: mapImage, config: config)
     }
 
     func updatePhysicalOrientation(degrees: Int) {
         currentOrientationDeg = degrees
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            if let conn = self.videoDataOutput.connection(with: .video), conn.isVideoOrientationSupported {
-                conn.videoOrientation = self.avOrientation(for: degrees)
-            }
-        }
+        worker.updateOrientation(degrees: degrees)
     }
 
     func requestPermissionsAndStart() {
@@ -98,10 +75,7 @@ final class NativeCameraController: NSObject, ObservableObject {
     }
 
     func stopSession() {
-        sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.session.stopRunning()
-        }
+        worker.stopSession()
     }
 
     func setCaptureMode(_ mode: CaptureMode) {
@@ -142,38 +116,14 @@ final class NativeCameraController: NSObject, ObservableObject {
         let clamped = min(max(userZoom, minUserZoom), maxUserZoom)
         effectiveZoom = clamped
         let primaryHw = lensFacing == .back ? backConfig.primaryHardwareFactor : 1.0
-        let targetHw = clamped * primaryHw
-
-        sessionQueue.async { [weak self] in
-            guard let device = self?.activeDevice else { return }
-            let safeHw = min(max(targetHw, CGFloat(device.minAvailableVideoZoomFactor)), CGFloat(device.activeFormat.videoMaxZoomFactor))
-            do {
-                try device.lockForConfiguration()
-                device.videoZoomFactor = safeHw
-                device.unlockForConfiguration()
-            } catch {}
-        }
+        worker.setHardwareZoomFactor(clamped * primaryHw)
     }
 
     func focusAndExpose(atNormalizedPoint pt: CGPoint) {
-        sessionQueue.async { [weak self] in
-            guard let device = self?.activeDevice else { return }
-            do {
-                try device.lockForConfiguration()
-                if device.isFocusPointOfInterestSupported {
-                    device.focusPointOfInterest = pt
-                    device.focusMode = .continuousAutoFocus
-                }
-                if device.isExposurePointOfInterestSupported {
-                    device.exposurePointOfInterest = pt
-                    device.exposureMode = .continuousAutoExposure
-                }
-                device.setExposureTargetBias(0.0, completionHandler: nil)
-                device.unlockForConfiguration()
-                Task { @MainActor [weak self] in
-                    self?.exposureBias = 0.0
-                }
-            } catch {}
+        worker.focusAndExpose(atNormalizedPoint: pt) {
+            Task { @MainActor [weak self] in
+                self?.exposureBias = 0.0
+            }
         }
     }
 
@@ -181,26 +131,12 @@ final class NativeCameraController: NSObject, ObservableObject {
         let span = max(0.5, maxExposureBias - minExposureBias)
         let target = min(max(exposureBias + delta * span, minExposureBias), maxExposureBias)
         exposureBias = target
-        sessionQueue.async { [weak self] in
-            guard let device = self?.activeDevice else { return }
-            do {
-                try device.lockForConfiguration()
-                device.setExposureTargetBias(target, completionHandler: nil)
-                device.unlockForConfiguration()
-            } catch {}
-        }
+        worker.setExposureTargetBias(target)
     }
 
     func resetExposureBias() {
         exposureBias = 0.0
-        sessionQueue.async { [weak self] in
-            guard let device = self?.activeDevice else { return }
-            do {
-                try device.lockForConfiguration()
-                device.setExposureTargetBias(0.0, completionHandler: nil)
-                device.unlockForConfiguration()
-            } catch {}
-        }
+        worker.setExposureTargetBias(0.0)
     }
 
     func capturePhoto(
@@ -211,22 +147,11 @@ final class NativeCameraController: NSObject, ObservableObject {
         onComplete: @escaping (Result<URL, Error>) -> Void
     ) {
         guard isAuthorized else { return }
-        let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-        if photoOutput.supportedFlashModes.contains(avFlashMode) {
-            settings.flashMode = avFlashMode
-        }
-        switch config.captureQualityMode {
-        case .fastHq:
-            settings.photoQualityPrioritization = .speed
-        case .proMultiFrame, .smartHdr:
-            let maxRaw = photoOutput.maxPhotoQualityPrioritization.rawValue
-            let desiredRaw = AVCapturePhotoOutput.QualityPrioritization.quality.rawValue
-            settings.photoQualityPrioritization = AVCapturePhotoOutput.QualityPrioritization(rawValue: min(maxRaw, desiredRaw)) ?? .balanced
-        }
-
         let snapCopy = snapshot
         let mapCopy = mapImage
         let cfgCopy = config
+        let flash = avFlashMode
+        let deg = currentOrientationDeg
 
         let holder = PhotoCaptureContinuationHolder { [weak self] result in
             switch result {
@@ -280,14 +205,12 @@ final class NativeCameraController: NSObject, ObservableObject {
             }
         }
         photoCaptureDelegate = holder
-
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            if let conn = self.photoOutput.connection(with: .video), conn.isVideoOrientationSupported {
-                conn.videoOrientation = self.avOrientation(for: self.currentOrientationDeg)
-            }
-            self.photoOutput.capturePhoto(with: settings, delegate: holder)
-        }
+        worker.capturePhoto(
+            flashMode: flash,
+            qualityMode: cfgCopy.captureQualityMode,
+            orientationDeg: deg,
+            delegate: holder
+        )
     }
 
     func toggleVideoRecording(
@@ -302,8 +225,8 @@ final class NativeCameraController: NSObject, ObservableObject {
             recordingTimer = nil
             isRecording = false
             applyTorchIfVideo(forceOff: true)
-            videoPipeline.stopRecording { result in
-                Task { @MainActor in
+            worker.stopRecording { result in
+                Task { @MainActor [weak self] in
                     switch result {
                     case .success(let tempUrl):
                         if let savedUrl = mediaStore.registerSavedVideo(at: tempUrl) {
@@ -312,7 +235,7 @@ final class NativeCameraController: NSObject, ObservableObject {
                             onFinished(.failure(NSError(domain: "GeoLens", code: -20, userInfo: [NSLocalizedDescriptionKey: "Could not save recorded video"])))
                         }
                     case .failure(let err):
-                        self.errorMessage = err.localizedDescription
+                        self?.errorMessage = err.localizedDescription
                         onFinished(.failure(err))
                     }
                 }
@@ -320,38 +243,24 @@ final class NativeCameraController: NSObject, ObservableObject {
             return
         }
 
-        videoPipeline.updateStampState(snapshot: snapshot, mapImage: mapImage, config: config)
-
-        sessionQueue.async { [weak self] in
-            guard let self, let device = self.activeDevice else { return }
-            let rawDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-            let isPortrait = self.currentOrientationDeg == 0 || self.currentOrientationDeg == 180
-            let w = isPortrait ? min(rawDims.width, rawDims.height) : max(rawDims.width, rawDims.height)
-            let h = isPortrait ? max(rawDims.width, rawDims.height) : min(rawDims.width, rawDims.height)
-            let hasAudio = self.audioInput != nil
-
-            self.videoPipeline.startRecording(
-                videoDimensions: CMVideoDimensions(width: w, height: h),
-                includeAudio: hasAudio,
-                location: snapshot
-            ) { result in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    switch result {
-                    case .success:
-                        self.isRecording = true
-                        self.recordingDurationSec = 0
-                        self.applyTorchIfVideo()
-                        self.recordingTimer?.invalidate()
-                        self.recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-                            Task { @MainActor [weak self] in
-                                self?.recordingDurationSec += 1
-                            }
+        worker.updateStampState(snapshot: snapshot, mapImage: mapImage, config: config)
+        worker.startRecording(orientationDeg: currentOrientationDeg, snapshot: snapshot) { result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.isRecording = true
+                    self.recordingDurationSec = 0
+                    self.applyTorchIfVideo()
+                    self.recordingTimer?.invalidate()
+                    self.recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+                        Task { @MainActor [weak self] in
+                            self?.recordingDurationSec += 1
                         }
-                    case .failure(let err):
-                        self.errorMessage = err.localizedDescription
-                        onFinished(.failure(err))
                     }
+                case .failure(let err):
+                    self.errorMessage = err.localizedDescription
+                    onFinished(.failure(err))
                 }
             }
         }
@@ -380,10 +289,85 @@ final class NativeCameraController: NSObject, ObservableObject {
         let facing = lensFacing
         let mode = captureMode
         let targetDevice = facing == .back ? backConfig.captureDevice : frontDevice
+        let initialHw = facing == .back ? backConfig.primaryHardwareFactor : 1.0
+        let deg = currentOrientationDeg
         applyDeviceMetrics(for: facing)
 
-        sessionQueue.async { [weak self] in
-            guard let self, let device = targetDevice else { return }
+        worker.configureSession(
+            device: targetDevice,
+            facing: facing,
+            mode: mode,
+            config: config,
+            initialHardwareZoom: initialHw,
+            orientationDeg: deg
+        ) { [weak self] minEv, maxEv in
+            Task { @MainActor [weak self] in
+                self?.minExposureBias = minEv
+                self?.maxExposureBias = maxEv
+                self?.exposureBias = 0.0
+            }
+        }
+    }
+
+    private var avFlashMode: AVCaptureDevice.FlashMode {
+        switch flashSetting {
+        case .off: return .off
+        case .on: return .on
+        case .auto: return .auto
+        }
+    }
+
+    private func applyTorchIfVideo(forceOff: Bool = false) {
+        let shouldEnable = !forceOff && captureMode == .video && isRecording && flashSetting == .on
+        worker.setTorchEnabled(shouldEnable)
+    }
+}
+
+private final class CameraSessionWorker: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.geolens.cameraSession", qos: .userInitiated)
+    private let sampleQueue = DispatchQueue(label: "com.geolens.sampleFrames", qos: .userInitiated)
+    private let videoPipeline = VideoRecorderPipeline()
+
+    private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
+    private let photoOutput = AVCapturePhotoOutput()
+    private let videoDataOutput = AVCaptureVideoDataOutput()
+    private let audioDataOutput = AVCaptureAudioDataOutput()
+    private var activeDevice: AVCaptureDevice?
+
+    func updateStampState(snapshot: LocationSnapshot, mapImage: UIImage?, config: StampConfig) {
+        videoPipeline.updateStampState(snapshot: snapshot, mapImage: mapImage, config: config)
+    }
+
+    func updateOrientation(degrees: Int) {
+        let orient = Self.avOrientation(for: degrees)
+        sessionQueue.async {
+            if let conn = self.videoDataOutput.connection(with: .video), conn.isVideoOrientationSupported {
+                conn.videoOrientation = orient
+            }
+        }
+    }
+
+    func stopSession() {
+        sessionQueue.async {
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+        }
+    }
+
+    func configureSession(
+        device: AVCaptureDevice?,
+        facing: AVCaptureDevice.Position,
+        mode: CaptureMode,
+        config: StampConfig,
+        initialHardwareZoom: CGFloat,
+        orientationDeg: Int,
+        onExposureRange: @escaping @Sendable (Float, Float) -> Void
+    ) {
+        sessionQueue.async {
+            guard let device else { return }
             self.session.beginConfiguration()
             defer {
                 self.session.commitConfiguration()
@@ -434,27 +418,28 @@ final class NativeCameraController: NSObject, ObservableObject {
 
             if !self.session.outputs.contains(self.photoOutput) && self.session.canAddOutput(self.photoOutput) {
                 self.session.addOutput(self.photoOutput)
-                self.photoOutput.isHighResolutionCaptureEnabled = true
+            }
+            if let maxDim = device.activeFormat.supportedMaxPhotoDimensions.max(by: { ($0.width * $0.height) < ($1.width * $1.height) }) {
+                self.photoOutput.maxPhotoDimensions = maxDim
             }
 
             self.videoDataOutput.videoSettings = [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
             ]
             self.videoDataOutput.alwaysDiscardsLateVideoFrames = true
-            let sampleQueue = DispatchQueue(label: "com.geolens.sampleFrames", qos: .userInitiated)
-            self.videoDataOutput.setSampleBufferDelegate(self, queue: sampleQueue)
+            self.videoDataOutput.setSampleBufferDelegate(self, queue: self.sampleQueue)
             if !self.session.outputs.contains(self.videoDataOutput) && self.session.canAddOutput(self.videoDataOutput) {
                 self.session.addOutput(self.videoDataOutput)
             }
 
-            self.audioDataOutput.setSampleBufferDelegate(self, queue: sampleQueue)
+            self.audioDataOutput.setSampleBufferDelegate(self, queue: self.sampleQueue)
             if mode == .video && !self.session.outputs.contains(self.audioDataOutput) && self.session.canAddOutput(self.audioDataOutput) {
                 self.session.addOutput(self.audioDataOutput)
             }
 
             if let conn = self.videoDataOutput.connection(with: .video) {
                 if conn.isVideoOrientationSupported {
-                    conn.videoOrientation = self.avOrientation(for: self.currentOrientationDeg)
+                    conn.videoOrientation = Self.avOrientation(for: orientationDeg)
                 }
                 if conn.isVideoMirroringSupported {
                     conn.automaticallyAdjustsVideoMirroring = false
@@ -464,8 +449,7 @@ final class NativeCameraController: NSObject, ObservableObject {
 
             do {
                 try device.lockForConfiguration()
-                let initialHw = facing == .back ? self.backConfig.primaryHardwareFactor : 1.0
-                device.videoZoomFactor = min(max(initialHw, device.minAvailableVideoZoomFactor), device.activeFormat.videoMaxZoomFactor)
+                device.videoZoomFactor = min(max(initialHardwareZoom, device.minAvailableVideoZoomFactor), device.activeFormat.videoMaxZoomFactor)
                 if mode == .video && config.videoFps.targetFps > 0 {
                     let target = Double(config.videoFps.targetFps)
                     let matchingRange = device.activeFormat.videoSupportedFrameRateRanges.first {
@@ -479,48 +463,119 @@ final class NativeCameraController: NSObject, ObservableObject {
                 device.unlockForConfiguration()
             } catch {}
 
-            let minEv = device.minExposureTargetBias
-            let maxEv = device.maxExposureTargetBias
-            Task { @MainActor [weak self] in
-                self?.minExposureBias = minEv
-                self?.maxExposureBias = maxEv
-                self?.exposureBias = 0.0
-            }
+            onExposureRange(device.minExposureTargetBias, device.maxExposureTargetBias)
         }
     }
 
-    private var avFlashMode: AVCaptureDevice.FlashMode {
-        switch flashSetting {
-        case .off: return .off
-        case .on: return .on
-        case .auto: return .auto
-        }
-    }
-
-    private func applyTorchIfVideo(forceOff: Bool = false) {
-        let shouldEnable = !forceOff && captureMode == .video && isRecording && flashSetting == .on
-        sessionQueue.async { [weak self] in
-            guard let device = self?.activeDevice, device.hasTorch else { return }
+    func setHardwareZoomFactor(_ targetHw: CGFloat) {
+        sessionQueue.async {
+            guard let device = self.activeDevice else { return }
+            let safeHw = min(max(targetHw, CGFloat(device.minAvailableVideoZoomFactor)), CGFloat(device.activeFormat.videoMaxZoomFactor))
             do {
                 try device.lockForConfiguration()
-                device.torchMode = shouldEnable ? .on : .off
+                device.videoZoomFactor = safeHw
                 device.unlockForConfiguration()
             } catch {}
         }
     }
 
-    private func avOrientation(for degrees: Int) -> AVCaptureVideoOrientation {
-        switch degrees {
-        case 90: return .landscapeRight
-        case 180: return .portraitUpsideDown
-        case 270: return .landscapeLeft
-        default: return .portrait
+    func focusAndExpose(atNormalizedPoint pt: CGPoint, onResetBias: @escaping @Sendable () -> Void) {
+        sessionQueue.async {
+            guard let device = self.activeDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = pt
+                    device.focusMode = .continuousAutoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = pt
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.setExposureTargetBias(0.0, completionHandler: nil)
+                device.unlockForConfiguration()
+                onResetBias()
+            } catch {}
         }
     }
-}
 
-extension NativeCameraController: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
-    nonisolated func captureOutput(
+    func setExposureTargetBias(_ bias: Float) {
+        sessionQueue.async {
+            guard let device = self.activeDevice else { return }
+            do {
+                try device.lockForConfiguration()
+                device.setExposureTargetBias(bias, completionHandler: nil)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    func setTorchEnabled(_ enabled: Bool) {
+        sessionQueue.async {
+            guard let device = self.activeDevice, device.hasTorch else { return }
+            do {
+                try device.lockForConfiguration()
+                device.torchMode = enabled ? .on : .off
+                device.unlockForConfiguration()
+            } catch {}
+        }
+    }
+
+    func capturePhoto(
+        flashMode: AVCaptureDevice.FlashMode,
+        qualityMode: CaptureQualityMode,
+        orientationDeg: Int,
+        delegate: PhotoCaptureContinuationHolder
+    ) {
+        sessionQueue.async {
+            let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            if self.photoOutput.supportedFlashModes.contains(flashMode) {
+                settings.flashMode = flashMode
+            }
+            switch qualityMode {
+            case .fastHq:
+                settings.photoQualityPrioritization = .speed
+            case .proMultiFrame, .smartHdr:
+                let maxRaw = self.photoOutput.maxPhotoQualityPrioritization.rawValue
+                let desiredRaw = AVCapturePhotoOutput.QualityPrioritization.quality.rawValue
+                settings.photoQualityPrioritization = AVCapturePhotoOutput.QualityPrioritization(rawValue: min(maxRaw, desiredRaw)) ?? .balanced
+            }
+            if let conn = self.photoOutput.connection(with: .video), conn.isVideoOrientationSupported {
+                conn.videoOrientation = Self.avOrientation(for: orientationDeg)
+            }
+            self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+        }
+    }
+
+    func startRecording(
+        orientationDeg: Int,
+        snapshot: LocationSnapshot,
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
+    ) {
+        sessionQueue.async {
+            guard let device = self.activeDevice else {
+                completion(.failure(NSError(domain: "GeoLens", code: -18, userInfo: [NSLocalizedDescriptionKey: "No active camera device"])))
+                return
+            }
+            let rawDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            let isPortrait = orientationDeg == 0 || orientationDeg == 180
+            let w = isPortrait ? min(rawDims.width, rawDims.height) : max(rawDims.width, rawDims.height)
+            let h = isPortrait ? max(rawDims.width, rawDims.height) : min(rawDims.width, rawDims.height)
+            let hasAudio = self.audioInput != nil
+            self.videoPipeline.startRecording(
+                videoDimensions: CMVideoDimensions(width: w, height: h),
+                includeAudio: hasAudio,
+                location: snapshot,
+                completion: completion
+            )
+        }
+    }
+
+    func stopRecording(completion: @escaping @Sendable (Result<URL, Error>) -> Void) {
+        videoPipeline.stopRecording(completion: completion)
+    }
+
+    func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
@@ -531,12 +586,21 @@ extension NativeCameraController: AVCaptureVideoDataOutputSampleBufferDelegate, 
             videoPipeline.appendAudioSampleBuffer(sampleBuffer)
         }
     }
+
+    private static func avOrientation(for degrees: Int) -> AVCaptureVideoOrientation {
+        switch degrees {
+        case 90: return .landscapeRight
+        case 180: return .portraitUpsideDown
+        case 270: return .landscapeLeft
+        default: return .portrait
+        }
+    }
 }
 
-private final class PhotoCaptureContinuationHolder: NSObject, AVCapturePhotoCaptureDelegate {
-    private let completion: (Result<Data, Error>) -> Void
+private final class PhotoCaptureContinuationHolder: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
+    private let completion: @Sendable (Result<Data, Error>) -> Void
 
-    init(completion: @escaping (Result<Data, Error>) -> Void) {
+    init(completion: @escaping @Sendable (Result<Data, Error>) -> Void) {
         self.completion = completion
     }
 

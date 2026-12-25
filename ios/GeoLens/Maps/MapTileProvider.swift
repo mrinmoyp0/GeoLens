@@ -20,7 +20,7 @@ final class MapTileProvider: ObservableObject {
         apiKey: String
     ) {
         guard let lat = latitude, let lon = longitude else {
-            thumbnailImage = drawOfflineRadarThumbnail(sizePx: 256, hasLock: false)
+            thumbnailImage = Self.drawOfflineRadarThumbnail(sizePx: 256, hasLock: false)
             return
         }
 
