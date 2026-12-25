@@ -1,0 +1,79 @@
+name: GeoLens
+options:
+  bundleIdPrefix: com.geolens
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.7.1"
+    CURRENT_PROJECT_VERSION: "12"
+    DEVELOPMENT_TEAM: ""
+targets:
+  GeoLens:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: GeoLens
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.geolens.camera
+        PRODUCT_NAME: GeoLens
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: GeoLens/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+    info:
+      path: GeoLens/Info.plist
+      properties:
+        CFBundleDisplayName: GeoLens
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleName: GeoLens
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundlePackageType: APPL
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: ""
+          UIImageName: ""
+        UIRequiredDeviceCapabilities:
+          - armv7
+          - camera-flash
+          - gps
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: GeoLens needs access to your camera to capture photos and videos with live GPS map stamps.
+        NSMicrophoneUsageDescription: GeoLens needs microphone access to record audio in video mode.
+        NSLocationWhenInUseUsageDescription: GeoLens uses your location to stamp exact GPS coordinates, address, and satellite map tiles onto photos and videos.
+        NSPhotoLibraryAddUsageDescription: GeoLens saves stamped photos and videos with embedded GPS metadata directly to your Photo Library.
+        NSPhotoLibraryUsageDescription: GeoLens accesses your captured media library so you can preview, share, and inspect GPS metadata in the gallery.
+        LSApplicationQueriesSchemes:
+          - comgooglemaps
+          - maps
+  GeoLensTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: GeoLensTests
+    dependencies:
+      - target: GeoLens
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.geolens.camera.tests
+        GENERATE_INFOPLIST_FILE: YES

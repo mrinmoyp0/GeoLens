@@ -12,11 +12,18 @@ keystore/
 *.keystore
 *.p12
 
-# Compiled APKs / AABs
+# Compiled APKs / AABs / IPAs
 *.apk
 *.ap_
 *.aab
 *.dex
+*.ipa
+
+# iOS generated build outputs
+ios/build/
+ios/dist/
+ios/*.xcodeproj/
+ios/*.xcworkspace/
 
 # IDE / OS artifacts
 .idea/

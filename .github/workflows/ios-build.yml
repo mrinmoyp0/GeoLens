@@ -1,0 +1,112 @@
+name: Build GeoLens iOS
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+    inputs:
+      ios_tag:
+        description: 'Release tag to publish GeoLens-iOS.ipa under'
+        required: false
+        default: 'ios-v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Select Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)/Contents/Developer"
+
+      - name: Run iOS Unit Tests
+        working-directory: ios
+        run: |
+          DEST="$(xcrun simctl list devices available | grep -m1 'iPhone' | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')"
+          echo "Using simulator UUID: $DEST"
+          xcodebuild test \
+            -project GeoLens.xcodeproj \
+            -scheme GeoLens \
+            -destination "id=$DEST" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned Release App Bundle
+        working-directory: ios
+        run: |
+          xcodebuild build \
+            -project GeoLens.xcodeproj \
+            -scheme GeoLens \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package GeoLens-iOS.ipa
+        working-directory: ios
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/GeoLens.app dist/Payload/
+          cd dist
+          zip -r -q GeoLens-iOS.ipa Payload
+          ls -lh GeoLens-iOS.ipa
+          shasum -a 256 GeoLens-iOS.ipa
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeoLens-iOS-IPA
+          path: ios/dist/GeoLens-iOS.ipa
+
+      - name: Publish to Separate iOS GitHub Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.ios_tag || 'ios-v1.0.0' }}"
+          SHA=$(shasum -a 256 ios/dist/GeoLens-iOS.ipa | awk '{print $1}')
+          SIZE=$(wc -c < ios/dist/GeoLens-iOS.ipa | tr -d ' ')
+          cat <<'EOF' | sed 's/^          //' > /tmp/ios_release_notes.md
+          ## GeoLens for iOS (__TAG__)
+
+          Unsigned iOS `.ipa` package (`com.geolens.camera`, iOS 16.0+) built natively in Swift / SwiftUI from [`ios/`](https://github.com/mrinmoyp0/GeoLens/tree/main/ios).
+
+          ### How to Install on iPhone / iPad
+          Because iOS requires an app signature before launching on a device, sideload `GeoLens-iOS.ipa` using any standard iOS installer:
+          - **Sideloadly** (Windows / macOS) - drag & drop `GeoLens-iOS.ipa` and sign with your free Apple ID.
+          - **AltStore / SideStore** - install directly via AltServer / Wi-Fi with your Apple ID.
+          - **Xcode (macOS)** - run `xcodegen generate` inside `ios/`, choose your Apple ID team under **Signing & Capabilities**, and Run directly onto your connected iPhone.
+
+          *(See [ios/README.md](https://github.com/mrinmoyp0/GeoLens/blob/main/ios/README.md) for detailed instructions and signing notes.)*
+
+          ### Artifact Info
+          - **File**: `GeoLens-iOS.ipa` (`__SIZE__` bytes)
+          - **SHA-256**: `__SHA__`
+          EOF
+          sed -i '' "s/__TAG__/$TAG/g; s/__SIZE__/$SIZE/g; s/__SHA__/$SHA/g" /tmp/ios_release_notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ios/dist/GeoLens-iOS.ipa --clobber
+            gh release edit "$TAG" --title "GeoLens for iOS ($TAG)" --notes-file /tmp/ios_release_notes.md
+          else
+            gh release create "$TAG" ios/dist/GeoLens-iOS.ipa \
+              --title "GeoLens for iOS ($TAG)" \
+              --notes-file /tmp/ios_release_notes.md \
+              --latest=false
+          fi

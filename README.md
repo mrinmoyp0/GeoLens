@@ -1,6 +1,13 @@
 # GeoLens
 
-A native Android GPS Map Camera app (`com.geolens.camera`) built with Kotlin, Jetpack Compose, CameraX, Camera2, Google Fused Location Services, and OpenGL ES. Photos and videos are stamped with live GPS coordinates, a mini-map thumbnail, street address, Plus Code, compass bearing, altitude, accuracy, and timestamp, alongside embedded EXIF and ISO-6709 GPS metadata.
+A native GPS Map Camera app (`com.geolens.camera`) available for both **Android** and **iOS**:
+
+| Platform | Folder / Docs | Direct Download |
+|---|---|---|
+| **Android** (Kotlin / CameraX / Jetpack Compose) | [`app/`](./app) (This README) | **[Download GeoLens.apk (v1.7.1)](https://github.com/mrinmoyp0/GeoLens/releases/latest/download/GeoLens.apk)** |
+| **iOS** (Swift / SwiftUI / AVFoundation) | **[`ios/`](./ios/README.md)** (Separate iOS Page) | **[Download GeoLens-iOS.ipa (ios-v1.0.0)](https://github.com/mrinmoyp0/GeoLens/releases/tag/ios-v1.0.0)** |
+
+**GeoLens Android** is built with Kotlin, Jetpack Compose, CameraX, Camera2, Google Fused Location Services, and OpenGL ES. Photos and videos are stamped with live GPS coordinates, a mini-map thumbnail, street address, Plus Code, compass bearing, altitude, accuracy, and timestamp, alongside embedded EXIF and ISO-6709 GPS metadata.
 
 ---
 
