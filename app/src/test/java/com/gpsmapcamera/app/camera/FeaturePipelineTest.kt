@@ -393,7 +393,7 @@ class FeaturePipelineTest {
         for (y in 0 until h) {
             for (x in 0 until w) {
                 pixels[y * w + x] = when {
-                    // Well-lit beige indoor wall (~180 luma, >58% brightness where v1.5.1 previously disabled clarity)
+                    // Well-lit beige indoor wall (~180 luma)
                     y < 16 -> if (x % 2 == 0) Color.rgb(186, 182, 152) else Color.rgb(174, 170, 142)
                     // Textured brown wood door (~76 luma)
                     else -> if (x % 3 == 0) Color.rgb(106, 68, 48) else Color.rgb(92, 58, 40)

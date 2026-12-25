@@ -461,7 +461,7 @@ fun CameraScreen(
                         }
                 )
 
-                // Apple-style Tap-to-Focus Reticle + Interactive Vertical Exposure Control Slider
+                // Tap-to-Focus reticle + vertical Exposure Control slider
                 focusTapOffset?.let { pos ->
                     FocusAndExposureOverlay(
                         tapOffset = pos,
@@ -500,7 +500,7 @@ fun CameraScreen(
         }
 
     if (isLandscape) {
-        // Apple iOS 26 Liquid Glass Landscape: [Floating Glass Left Utilities] | [Viewfinder + Right Zoom] | [Right Shutter Rail]
+        // Landscape layout: [Left Control Rail] | [Viewfinder + Zoom] | [Right Shutter Rail]
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -771,9 +771,9 @@ fun CameraScreen(
             }
         }
     } else {
-        // Apple iOS 26 Liquid Glass Full-Screen Portrait Stage:
-        // Full/9:16/Video fill full screen width edge-to-edge under floating translucent Liquid Glass bars;
-        // 3:4 & 1:1 fit full width inside the unobstructed middle window between top & bottom HUDs.
+        // Full-screen Portrait layout:
+        // Full/9:16/Video fill full screen width edge-to-edge under floating translucent glass bars;
+        // 3:4 & 1:1 fit centered between top & bottom HUDs.
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -864,7 +864,7 @@ fun CameraScreen(
                 }
             }
 
-            // Floating Top Liquid Glass Control Bar (cleanly clear of status bar, zero ± accuracy pill)
+            // Top floating glass control bar
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1176,7 +1176,7 @@ private fun LiveBottomGpsStampCard(
 }
 
 /**
- * Liquid Glass pill control toggle with flowing highlight fade, water-like label transition, and press bounce.
+ * Glass pill toggle with animated highlight background, label transition, and press scale.
  */
 @Composable
 private fun HudControlPill(
@@ -1285,7 +1285,7 @@ private fun GlassHorizontalDivider() {
 }
 
 /**
- * Tap-to-Focus reticle with integrated Apple Camera vertical Sun Exposure (EV) slider.
+ * Tap-to-Focus reticle with integrated vertical Exposure (EV) slider.
  */
 @Composable
 private fun FocusAndExposureOverlay(
@@ -1524,7 +1524,7 @@ private fun RefiningPhotoBadge(modifier: Modifier = Modifier) {
 }
 
 /**
- * Apple iOS 26 Liquid Glass Horizontal Lens Dots + Precision Logarithmic Zoom Slider (Portrait).
+ * Horizontal lens selector and logarithmic zoom slider (Portrait).
  */
 @Composable
 private fun AppleHorizontalZoomStrip(
@@ -1548,7 +1548,7 @@ private fun AppleHorizontalZoomStrip(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Precision tick ruler expands and shrinks fluidly like liquid
+        // Precision tick ruler drawer
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(animationSpec = spring(dampingRatio = 0.74f, stiffness = 360f)) +
@@ -1613,7 +1613,7 @@ private fun AppleHorizontalZoomStrip(
 }
 
 /**
- * Apple iOS 26 Liquid Glass Vertical Lens Dots + Precision Logarithmic Zoom Slider (Landscape right edge).
+ * Vertical lens selector and logarithmic zoom slider (Landscape right edge).
  */
 @Composable
 private fun AppleVerticalZoomRail(
@@ -1888,8 +1888,7 @@ private fun ZoomTickRuler(
 }
 
 /**
- * Flowing iOS 26 Liquid Glass Mode Switcher (`PHOTO` <-> `VIDEO`) where the highlighted
- * glass droplet glides seamlessly and stretches organically mid-travel like water.
+ * Animated glass mode switcher (`PHOTO` <-> `VIDEO`) with sliding pill indicator.
  */
 @Composable
 private fun LiquidModeSwitcher(

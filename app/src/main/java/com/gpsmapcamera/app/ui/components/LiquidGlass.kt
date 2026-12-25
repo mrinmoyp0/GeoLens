@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared Apple iOS 26-inspired Liquid Glass tokens, water-like springs, and zero-draw-alloc specular surface helpers.
+ * Shared Liquid Glass design tokens, spring animations, and cached specular surface helpers.
  */
 object LiquidGlassTokens {
     val AccentGold = Color(0xFFFFD60A)

@@ -37,8 +37,8 @@ data class CapturedMediaResult(
 
 /**
  * Decodes CameraX JPEG frames, applies upright EXIF orientation and target aspect crop,
- * runs fast single-shot iPhone-style light balance and Smart HDR enhancement via [HdrFusionProcessor],
- * burns the bottom GPS Map card via [StampCardRenderer], writes EXIF GPS metadata, and saves to MediaStore.
+ * runs tone/HDR enhancement via [HdrFusionProcessor], burns the bottom GPS Map card via
+ * [StampCardRenderer], writes EXIF GPS metadata, and saves to MediaStore.
  */
 object PhotoStampProcessor {
 
@@ -83,7 +83,7 @@ object PhotoStampProcessor {
     }
 
     /**
-     * Decodes raw JPEG bytes off-thread, applies aspect crop + crisp iPhone-style light/HDR enhancement,
+     * Decodes raw JPEG bytes off-thread, applies aspect crop + tone/HDR enhancement,
      * burns the bottom GPS card, preserves high JPEG quality (97), and writes EXIF + MediaStore.
      */
     suspend fun processAndSaveBytes(

@@ -13,12 +13,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Custom on-device Multi-Frame Burst Alignment & Temporal Merge Engine (Option 2).
+ * On-device multi-frame burst alignment and temporal merge engine.
  *
- * Selects the sharpest reference frame ("lucky frame") from a burst, estimates sub-pixel
- * 2D alignment across coarse thumbnails + 5 full-resolution anchor patches, interpolates
- * aligned samples cleanly, and performs motion-ghost-rejected temporal averaging to reduce
- * sensor noise while preserving true edge micro-texture without spatial blur.
+ * Selects the sharpest reference frame from a burst, estimates sub-pixel 2D alignment
+ * across coarse thumbnails and 5 full-resolution anchor patches, interpolates aligned
+ * samples, and merges stationary pixels while rejecting motion ghosts to lower sensor
+ * noise without blurring edge detail.
  */
 object MultiFrameFusionEngine {
 

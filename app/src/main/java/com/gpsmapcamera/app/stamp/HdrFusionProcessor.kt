@@ -8,11 +8,10 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Single-shot computational iPhone-style Photonic Light & Smart HDR processor.
+ * Computational exposure balance, multi-scale Retinex tone mapping, and Smart HDR processor.
  *
- * Replaces slow multi-frame capture bracketing (which caused hand-shake blur and shutter delay)
- * with instant single-frame computational light correction, multi-scale Retinex illumination
- * mapping, filmic highlight roll-off, noise-gated luminance micro-sharpening, and perceptual vibrance.
+ * Combines scene-adaptive light recovery, filmic highlight roll-off, noise-gated
+ * luminance sharpening, and perceptual vibrance in a bounded-memory strip pass.
  */
 object HdrFusionProcessor {
 

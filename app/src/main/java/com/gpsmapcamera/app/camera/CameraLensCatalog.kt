@@ -58,7 +58,7 @@ data class ZoomSwitchPlan(
 )
 
 /**
- * Logarithmic zoom slider math matching Apple Camera's even-feel zoom dial across wide/primary/tele.
+ * Logarithmic zoom slider math for uniform feel across ultra-wide, primary, and telephoto lenses.
  */
 object ZoomScaleMath {
     fun zoomToFraction(zoom: Float, minZoom: Float, maxZoom: Float): Float {
